@@ -12,6 +12,7 @@ IDEMPOTENT_CASES = [
     (EntityType.IP, "192.168.1.1"),
     (EntityType.IP, "not-an-ip"),
     (EntityType.WALLET, "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"),
+    # public example Bitcoin address (base58, no private key) — not a secret
     (EntityType.WALLET, "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"),  # pragma: allowlist secret
     (EntityType.FILE_HASH, "ABCDEF0123456789" * 4),
     (EntityType.EMAIL_ADDRESS, "User.Name@Example.COM"),
@@ -105,6 +106,7 @@ def test_evm_wallet_uppercase_hex_body_is_rechecksummed():
 
 
 def test_non_evm_wallet_preserved_verbatim():
+    # public example Bitcoin address (base58, no private key) — not a secret
     btc = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"  # pragma: allowlist secret
     assert normalize_value(EntityType.WALLET, btc) == btc
 

@@ -138,3 +138,34 @@ them.
 The term **"unit 52"** originates in the project handoff document, **not** the
 constitution (`CLAUDE.md`). The CAPEv2 ↔ unit-52 mapping is recorded **here
 only** (see §2 above). Do not add "unit 52" to `CLAUDE.md`.
+
+## 9. Secret-scan allowlisting
+
+`detect-secrets` runs as a pre-commit hook and enforces **R7** (no secret in
+code, ever). A `# pragma: allowlist secret` comment suppresses a finding — and a
+silently suppressed string is a **hole in R7**, so allowlisting is governed by
+these rules:
+
+- **Every `# pragma: allowlist secret` must sit on a line whose comment also
+  names what the value is and why it is not a secret.** A bare pragma is not
+  acceptable — the reviewer must be able to see the justification inline,
+  without leaving the file.
+- **Allowlisting is only permitted for public test vectors and documented
+  example values** — a spec-published address, a canonical RFC example, a
+  fixture with no live counterpart. It is **never** permitted for anything that
+  could be a live credential (API key, password, token, connection string, real
+  wallet). Those do not belong in the repository at all (R7); allowlisting them
+  would defeat the hook, not satisfy it.
+- Prefer **not** allowlisting: if a fixture can be shortened, split, or moved
+  out of high-entropy form without losing test value, do that instead.
+
+### Current allowlisted occurrences
+
+| File | Line context | Value | Why it is not a secret |
+|---|---|---|---|
+| `tests/test_contracts_normalization.py` | `IDEMPOTENT_CASES` — wallet normalization is idempotent | `1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2` | Public example Bitcoin (base58) address; used to prove non-EVM wallets are preserved verbatim. No private key, no live account. |
+| `tests/test_contracts_normalization.py` | `test_non_evm_wallet_preserved_verbatim` | `1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2` | Same public example address, asserting the normalizer leaves case-sensitive base58 wallets untouched. |
+
+Both trip the "Base64 High Entropy String" detector because base58 is
+high-entropy; neither is a credential. Any future entry in this table must
+satisfy the rules above.
