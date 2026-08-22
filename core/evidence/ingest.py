@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from core.contracts.common import zone_provenance
 from core.db.models import Evidence
 
+from .custody import append_custody_entry
 from .hashing import hash_file
 from .models import ChainOfCustody, CustodyAction
 from .storage import EvidenceStore
@@ -78,21 +79,21 @@ def _write_acquired_custody(
     actor: str,
     details: str | None = None,
 ) -> ChainOfCustody:
-    """Append the ACQUIRED custody entry (who/what/when/case/evidence, R10).
+    """Append the ACQUIRED custody entry as the genesis of the hash chain (R10).
 
-    Factored out so the ingest transaction's atomicity is directly testable: if
-    this raises, the enclosing transaction rolls the evidence row back.
+    Delegates to :func:`core.evidence.custody.append_custody_entry`, so ingestion
+    produces a chain that is verifiable from its very first entry. Factored out so
+    the ingest transaction's atomicity is directly testable: if this raises, the
+    enclosing transaction rolls the evidence row back.
     """
-    entry = ChainOfCustody(
-        case_id=case_id,
+    return append_custody_entry(
+        session,
         evidence_id=evidence_id,
-        action=CustodyAction.ACQUIRED.value,
+        case_id=case_id,
+        action=CustodyAction.ACQUIRED,
         actor=actor,
-        recorded_at=datetime.now(UTC),
         details=details,
     )
-    session.add(entry)
-    return entry
 
 
 class EvidenceIngestor:

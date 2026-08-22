@@ -16,6 +16,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 # Import order is irrelevant; all register tables on the shared metadata.
+import core.audit.models  # noqa: F401  (registers the audit_log table)
 import core.cases.models  # noqa: F401  (registers the cases table)
 import core.db.models  # noqa: F401  (registers evidence/entities/... tables)
 import core.evidence.models  # noqa: F401  (registers the chain_of_custody table)

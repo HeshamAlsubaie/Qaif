@@ -6,6 +6,14 @@ The public surface for ingesting evidence with forensic integrity (R1/R2/R10).
 from __future__ import annotations
 
 from .config import MinioConfig
+from .custody import (
+    ChainVerificationReport,
+    append_custody_entry,
+    canonical_content,
+    compute_entry_hash,
+    genesis_prev_hash,
+    verify_chain,
+)
 from .errors import (
     EvidenceConfigError,
     EvidenceError,
@@ -25,6 +33,7 @@ from .storage import EvidenceStore, StoredObject, client_from_config
 __all__ = [
     "CHUNK_SIZE",
     "ChainOfCustody",
+    "ChainVerificationReport",
     "CustodyAction",
     "EvidenceAcquired",
     "EvidenceConfigError",
@@ -38,7 +47,12 @@ __all__ = [
     "IngestResult",
     "MinioConfig",
     "StoredObject",
+    "append_custody_entry",
+    "canonical_content",
     "client_from_config",
+    "compute_entry_hash",
+    "genesis_prev_hash",
     "hash_file",
     "sha256_file",
+    "verify_chain",
 ]

@@ -238,6 +238,29 @@ def test_get_verified_copy_unknown_evidence_raises(evidence_store, tmp_path):
         evidence_store.get_verified_copy(9_999_999, tmp_path / "wd")
 
 
+def test_get_verified_copy_null_storage_version_raises(
+    evidence_store, committing_session_factory, tmp_path
+):
+    # A real, retrievable object exists and its bytes hash fine — but the evidence
+    # row has no pinned storage_version_id. Retrieval must refuse rather than fall
+    # back to the current object version (unpinned retrieval is unreachable, R2).
+    content = _unique_bytes(b"unpinned-")
+    src = tmp_path / "u.bin"
+    src.write_bytes(content)
+    stored = evidence_store.store_original(src)
+    sha = hashlib.sha256(content).hexdigest()
+    case_id = _new_case(committing_session_factory)
+    ev_id = _insert_evidence(
+        committing_session_factory,
+        case_id=case_id,
+        sha256=sha,
+        storage_uri=stored.storage_uri,
+        storage_version_id=None,  # NULL pin
+    )
+    with pytest.raises(EvidenceIntegrityError):
+        evidence_store.get_verified_copy(ev_id, tmp_path / "wd")
+
+
 def test_provision_against_governance_locked_bucket_fails(make_store, raw_minio, minio_config):
     # Object-lock is present but GOVERNANCE (bypassable) — weaker than COMPLIANCE.
     name = f"{minio_config.bucket}-gov-{uuid.uuid4().hex[:8]}"

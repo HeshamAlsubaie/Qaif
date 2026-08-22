@@ -162,6 +162,12 @@ class EvidenceStore:
         mismatch and never returns an unverified path. The returned path is a
         copy in *workdir*; the original object is never handed out and there is
         no trusted/bypass flag (R1/R2).
+
+        Retrieval is *pinned*: it requires a recorded ``storage_version_id`` and
+        fetches exactly that immutable version. A NULL pin raises
+        :class:`EvidenceIntegrityError` — there is no fallback to the current
+        object version, so an unpinned read is unreachable rather than merely
+        unused.
         """
         with self._session_factory() as session:
             evidence = session.get(Evidence, evidence_id)
@@ -171,6 +177,17 @@ class EvidenceStore:
             version_id = evidence.storage_version_id
             bucket, key = self._parse_uri(evidence.storage_uri)
             copy_name = _safe_copy_name(evidence.original_filename, fallback=expected_sha256)
+
+        # A NULL pin means the acquired object version was never recorded. There is
+        # no safe object to retrieve — falling back to the CURRENT version could hand
+        # back a tampering successor — so unpinned retrieval is unreachable, not a
+        # best-effort default. Fail loudly (R2).
+        if version_id is None:
+            raise EvidenceIntegrityError(
+                f"evidence {evidence_id}: storage_version_id is NULL (no acquired version "
+                "pinned); refusing unpinned retrieval — there is no verifiable object to "
+                "return (R2)"
+            )
 
         destination = Path(workdir)
         destination.mkdir(parents=True, exist_ok=True)
