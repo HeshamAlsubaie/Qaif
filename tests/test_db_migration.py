@@ -12,6 +12,7 @@ from contextlib import AbstractContextManager
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 
 from core.db.session import engine_from_url
@@ -56,6 +57,7 @@ def test_migration_is_idempotent_head_after_downgrade(
     # up -> down -> up must succeed (no orphaned types/constraints block re-apply).
     with temp_database(db_url, "qaif_migration_probe2") as url:
         cfg = alembic_config(url)
+        expected_head = ScriptDirectory.from_config(cfg).get_current_head()
         command.upgrade(cfg, "head")
         command.downgrade(cfg, "base")
         command.upgrade(cfg, "head")
@@ -63,4 +65,4 @@ def test_migration_is_idempotent_head_after_downgrade(
         with engine.connect() as conn:
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         engine.dispose()
-        assert version == "0001_initial_schema"
+        assert version == expected_head

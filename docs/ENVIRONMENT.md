@@ -165,9 +165,11 @@ these rules:
 |---|---|---|---|
 | `tests/test_contracts_normalization.py` | `IDEMPOTENT_CASES` — wallet normalization is idempotent | `1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2` | Public example Bitcoin (base58) address; used to prove non-EVM wallets are preserved verbatim. No private key, no live account. |
 | `tests/test_contracts_normalization.py` | `test_non_evm_wallet_preserved_verbatim` | `1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2` | Same public example address, asserting the normalizer leaves case-sensitive base58 wallets untouched. |
+| `core/evidence/config.py` | `_ACCESS_KEY` / `_SECRET_KEY` constants | `"MINIO_ACCESS_KEY"` / `"MINIO_SECRET_KEY"` | The env-var *names* the config reads, not credentials — the "Secret Keyword" detector fires on the `SECRET_KEY` identifier. The actual values only ever live in the environment (R7). |
 
-Both trip the "Base64 High Entropy String" detector because base58 is
-high-entropy; neither is a credential. Any future entry in this table must
+The Bitcoin entries trip the "Base64 High Entropy String" detector because
+base58 is high-entropy; the config entries trip the "Secret Keyword" detector on
+the variable name. None is a credential. Any future entry in this table must
 satisfy the rules above.
 
 ## 10. Evidence timezone fields: two distinct meanings
@@ -190,3 +192,25 @@ timestamps against the acquisition zone — or vice versa — shifts events by t
 hours and corrupts the timeline. Populate each from its own source; leave
 `original_timezone` NULL when the source clock zone is genuinely unknown rather
 than guessing it from the acquisition zone.
+
+## 11. WORM orphan objects
+
+Evidence objects are content-addressed (keyed by SHA-256) and written to the
+object-lock bucket **before** the ingest database transaction commits. If that
+transaction then rolls back — for example a failed chain-of-custody write — the
+evidence row does not persist, but the object already written to the WORM bucket
+**remains**. This is by design, not a leak:
+
+- The object is **unreferenced**: no evidence row points at it, so it never
+  enters a case or an analysis.
+- It is **reused on retry**: because the key is the content hash, re-ingesting
+  the same bytes finds the existing object and does not write a duplicate. The
+  orphan simply becomes the referenced object once ingestion succeeds.
+- It **cannot be deleted** under COMPLIANCE object-lock until its retention
+  expires — not by the application, not by an administrator, not by root. That
+  is the WORM guarantee working as intended; attempting to "clean up" orphans
+  would require exactly the delete capability R2 exists to forbid.
+
+Do not add orphan-cleanup logic. A bounded number of unreferenced,
+content-addressed objects is the expected cost of never being able to delete
+evidence.

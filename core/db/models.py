@@ -79,6 +79,11 @@ class Evidence(Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     storage_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    # The exact WORM object VERSION acquired, pinned at ingest. get_verified_copy
+    # retrieves this immutable version — "the object I analysed is the object I
+    # acquired" — so a later tampering version can never reach the analysis path.
+    # Nullable at the DB level; always populated for newly ingested rows.
+    storage_version_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     acquired_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     acquired_at_original_tz: Mapped[str] = mapped_column(String(64), nullable=False)
     acquired_by: Mapped[str] = mapped_column(String(255), nullable=False)

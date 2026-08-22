@@ -12,18 +12,24 @@ tests SKIP (they never silently pass): set ``QAIF_TEST_DATABASE_URL`` (or
 from __future__ import annotations
 
 import os
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from minio import Minio
 from sqlalchemy import text
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from core.db.session import engine_from_url, session_factory
+from core.evidence.config import MinioConfig
+from core.evidence.errors import EvidenceConfigError
+from core.evidence.storage import EvidenceStore, client_from_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -130,3 +136,65 @@ def alembic_config() -> Callable[[str], Config]:
 def temp_database() -> Callable[[str, str], AbstractContextManager[str]]:
     """The :func:`temporary_database` context manager, injected as a fixture."""
     return temporary_database
+
+
+# --- MinIO / evidence-store fixtures ---------------------------------------
+#
+# Tests run against the real MinIO container (core compose profile). A mocked
+# object-lock proves nothing about object-lock, so if MinIO is unconfigured or
+# unreachable these fixtures SKIP rather than pass.
+
+
+@pytest.fixture(scope="session")
+def minio_config() -> MinioConfig:
+    """Resolved MinIO config, or skip if unconfigured/unreachable."""
+    try:
+        config = MinioConfig.from_env()
+    except EvidenceConfigError as exc:
+        pytest.skip(f"MinIO not configured (set MINIO_* env vars): {exc}")
+    try:
+        client_from_config(config).list_buckets()
+    except Exception as exc:  # noqa: BLE001 (any connect failure -> skip reason)
+        pytest.skip(f"MinIO not reachable at {config.endpoint}: {exc}")
+    return config
+
+
+@pytest.fixture(scope="session")
+def committing_session_factory(migrated_engine: Engine) -> sessionmaker[Session]:
+    """A session factory that really commits (ingest needs cross-session visibility)."""
+    return session_factory(migrated_engine)
+
+
+@pytest.fixture
+def raw_minio(minio_config: MinioConfig) -> Minio:
+    """A low-level MinIO client, for simulating tampering/deletion in tests."""
+    return client_from_config(minio_config)
+
+
+@pytest.fixture
+def make_store(
+    minio_config: MinioConfig,
+    committing_session_factory: sessionmaker[Session],
+) -> Callable[..., EvidenceStore]:
+    """Factory building an EvidenceStore on a fresh, uniquely-named bucket.
+
+    The bucket base name comes from config (env, R7); a random suffix isolates
+    each test. Locked buckets cannot be deleted while objects are retained, so
+    cleanup is left to the container/volume teardown at end of session.
+    """
+
+    def _make(*, bucket: str | None = None, provision: bool = True) -> EvidenceStore:
+        name = bucket or f"{minio_config.bucket}-{uuid.uuid4().hex[:10]}"
+        config = replace(minio_config, bucket=name)
+        store = EvidenceStore(client_from_config(config), config, committing_session_factory)
+        if provision:
+            store.provision()
+        return store
+
+    return _make
+
+
+@pytest.fixture
+def evidence_store(make_store: Callable[..., EvidenceStore]) -> EvidenceStore:
+    """A provisioned EvidenceStore on a fresh locked bucket."""
+    return make_store()
