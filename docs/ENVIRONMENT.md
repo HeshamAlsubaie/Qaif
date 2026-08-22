@@ -169,3 +169,24 @@ these rules:
 Both trip the "Base64 High Entropy String" detector because base58 is
 high-entropy; neither is a credential. Any future entry in this table must
 satisfy the rules above.
+
+## 10. Evidence timezone fields: two distinct meanings
+
+The `evidence` table (`core/db/models.py`) carries **two** timezone columns.
+They are **not interchangeable** — populating one with the other's value
+produces a case timeline that is wrong in a way **no test will catch**, because
+each value is individually well-formed. Treat them as separate facts:
+
+| Column | Meaning | Nullable? |
+|---|---|---|
+| `acquired_at_original_tz` | **R8 provenance for `acquired_at`**: the timezone the *acquisition* timestamp carried as ingested, before normalization to UTC. It travels with the timestamp, so it is always known. | NOT NULL |
+| `original_timezone` | The **source system's own clock zone** — the device, host, or log source the evidence originated from (e.g. the local zone of a disk image or a server's syslog). Describes the evidence's *internal* clock, not the acquisition event. | Nullable — frequently unknown at acquisition |
+
+Concretely: an analyst in Riyadh (`+03:00`) acquires a log file exported from a
+server whose clock runs in `UTC`. Then `acquired_at_original_tz` is `+03:00`
+(when the acquisition was recorded) and `original_timezone` is `UTC` (the zone
+the log's own line timestamps are in). Correlating the log's internal
+timestamps against the acquisition zone — or vice versa — shifts events by three
+hours and corrupts the timeline. Populate each from its own source; leave
+`original_timezone` NULL when the source clock zone is genuinely unknown rather
+than guessing it from the acquisition zone.

@@ -22,6 +22,7 @@ dependencies = [
     "minio>=7.2",
     "pycryptodome>=3.20",  # Keccak-256 for EIP-55; stdlib sha3 is NIST SHA3, not Keccak
     "idna>=3.7",  # IDNA2008/UTS-46 domain encoding; stdlib idna codec is IDNA2003
+    "psycopg[binary]>=3.2",  # PostgreSQL driver for SQLAlchemy 2 / Alembic (psycopg3)
 ]
 
 [project.optional-dependencies]
@@ -97,7 +98,10 @@ no_implicit_reexport = true
 # Tests are exercised by pytest and linted by ruff, but not type-checked under
 # mypy --strict (pydantic ValidationError paths and **kwargs helpers make strict
 # typing of tests high-noise, low-value). Implementation code is fully strict.
-exclude = ["\\.venv", "frontend", "datasets", "labs", "tests"]
+# Alembic migrations (env.py + versions/) are generated/boilerplate glue over
+# alembic's dynamically-typed `op`/`context` API; they are linted by ruff and
+# exercised end-to-end by the migration test, but not type-checked under strict.
+exclude = ["\\.venv", "frontend", "datasets", "labs", "tests", "core/db/migrations"]
 
 [[tool.mypy.overrides]]
 # pycryptodome ships no type stubs; used only for Keccak-256 in entity.py.

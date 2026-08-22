@@ -1,0 +1,132 @@
+"""Shared pytest fixtures, including the PostgreSQL-backed database fixtures.
+
+The database tests require a real PostgreSQL 16 server (the `core` compose
+profile) — SQLite does not enforce the CHECK constraints, ``ON DELETE RESTRICT``
+semantics, arrays, or ``timestamptz`` behaviour this schema depends on, so a test
+that passed under SQLite would prove nothing. If no database is reachable the DB
+tests SKIP (they never silently pass): set ``QAIF_TEST_DATABASE_URL`` (or
+``DATABASE_URL``) to a disposable database, of the form
+``postgresql+psycopg://<user>:<password>@<host>:5432/qaif_test``.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.orm import Session
+
+from core.db.session import engine_from_url, session_factory
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _resolve_url() -> str | None:
+    return os.environ.get("QAIF_TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
+
+
+def _alembic_config(url: str) -> Config:
+    cfg = Config(str(REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    return cfg
+
+
+@pytest.fixture(scope="session")
+def db_url() -> str:
+    """A reachable PostgreSQL URL, or skip the whole DB test suite."""
+    url = _resolve_url()
+    if not url:
+        pytest.skip(
+            "no QAIF_TEST_DATABASE_URL/DATABASE_URL set; DB tests need the postgres:16 "
+            "core container (SQLite cannot enforce this schema)"
+        )
+    safe = make_url(url).render_as_string(hide_password=True)
+    try:
+        engine = engine_from_url(url)
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        engine.dispose()
+    except Exception as exc:  # noqa: BLE001 (surface any connect failure as a skip reason)
+        pytest.skip(f"PostgreSQL not reachable at {safe}: {exc}")
+    return url
+
+
+@pytest.fixture(scope="session")
+def migrated_engine(db_url: str) -> Iterator[Engine]:
+    """A pristine, migrated database: drop the public schema, then upgrade head."""
+    engine = engine_from_url(db_url)
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+    command.upgrade(_alembic_config(db_url), "head")
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def db_session(migrated_engine: Engine) -> Iterator[Session]:
+    """A Session wrapped in a transaction that is rolled back after each test.
+
+    ``join_transaction_mode="create_savepoint"`` means an expected failure (e.g.
+    a CHECK violation, which internally rolls the session back) only unwinds to a
+    SAVEPOINT, leaving the outer transaction intact for a clean teardown rollback.
+    """
+    connection = migrated_engine.connect()
+    transaction = connection.begin()
+    session = session_factory(migrated_engine)(
+        bind=connection, join_transaction_mode="create_savepoint"
+    )
+    try:
+        yield session
+    finally:
+        session.close()
+        transaction.rollback()
+        connection.close()
+
+
+@contextmanager
+def temporary_database(base_url: str, name: str) -> Iterator[str]:
+    """Create a throwaway database *name*, yield its URL, and drop it after.
+
+    Used by the migration up/down test so it never touches the shared migrated
+    schema other tests rely on. Requires connecting to the maintenance
+    ``postgres`` database with AUTOCOMMIT (CREATE/DROP DATABASE cannot run in a
+    transaction).
+    """
+    url = make_url(base_url)
+    # NB: str(URL) masks the password to '***'; render with the real password.
+    admin_url = url.set(database="postgres").render_as_string(hide_password=False)
+    target_url = url.set(database=name).render_as_string(hide_password=False)
+    admin = engine_from_url(admin_url).execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+            conn.execute(text(f'CREATE DATABASE "{name}"'))
+        yield target_url
+    finally:
+        with admin.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        admin.dispose()
+
+
+# Exposed as fixtures so tests need not import this conftest as a module
+# (``tests`` is not an importable package under the editable install).
+
+
+@pytest.fixture
+def alembic_config() -> Callable[[str], Config]:
+    """Factory returning an Alembic Config pointed at a given database URL."""
+    return _alembic_config
+
+
+@pytest.fixture
+def temp_database() -> Callable[[str, str], AbstractContextManager[str]]:
+    """The :func:`temporary_database` context manager, injected as a fixture."""
+    return temporary_database
