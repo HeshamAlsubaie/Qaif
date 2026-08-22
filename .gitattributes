@@ -1,1 +1,20 @@
+# Force LF for all text files (§10). The Windows deploy target must not rewrite
+# CRLF into shell scripts or test fixtures.
 * text=auto eol=lf
+
+# Explicit LF for the file types most damaged by CRLF conversion.
+*.sh   text eol=lf
+*.py   text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.md   text eol=lf
+*.env  text eol=lf
+Makefile text eol=lf
+
+# Common binaries — never normalize.
+*.png  binary
+*.jpg  binary
+*.gz   binary
+*.zip  binary
+*.pcap binary

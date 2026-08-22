@@ -1,0 +1,27 @@
+# Secret-scanning pre-commit hook (R7 / §10).
+#
+# Tool: detect-secrets (Yelp). Chosen over gitleaks because it is pure Python —
+# `pip install detect-secrets` resolves a universal wheel with no architecture-
+# specific binary, so it installs cleanly on arm64 macOS and matches the
+# project's existing Python toolchain. gitleaks also has arm64 builds, but it
+# ships a per-arch Go binary; detect-secrets removes that variable entirely.
+#
+# Setup:  make install && make hooks   (installs the git hook)
+# Baseline (allowlist known/false positives):  make secrets-baseline
+#
+# The commit FAILS if a new likely secret is staged that is not in the baseline.
+
+repos:
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ["--baseline", ".secrets.baseline"]
+        exclude: '(?x)^(\.secrets\.baseline|frontend/.*)$'
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: ["--maxkb=5000"]

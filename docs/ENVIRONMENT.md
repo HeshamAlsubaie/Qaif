@@ -1,0 +1,140 @@
+# QAIF — Environment & Build Constraints
+
+This document records the non-obvious environment decisions for QAIF. It
+elaborates on CLAUDE.md §10 and is the reference for anyone touching Docker,
+CI, or the sandbox connector.
+
+## 1. arm64 development constraint
+
+- **Dev host:** macOS, Apple Silicon (M4), 16 GB RAM. Everything must build and
+  run **arm64-native**.
+- **Deploy target:** Windows + Docker Desktop (WSL2 / linux/amd64).
+
+What this **forbids**:
+
+- No image that lacks an arm64 build (or a documented arm64-compatible
+  alternative) in the default (`core`) compose profile.
+- **No x86 emulation** for any `core` service. We never set `platform:
+  linux/amd64` to force emulation locally — each host pulls its native arch.
+- No `apt`/`KVM`/host-specific setup baked into application code.
+- No hardcoded POSIX paths and no shell commands that assume bash; paths go
+  through `pathlib`, temp files through `tempfile`.
+
+**arm64-native vs. multi-arch are not in tension.** The images we use publish
+*both* `linux/arm64` and `linux/amd64` manifests: arm64 keeps local development
+off emulation, amd64 serves the Windows target. Where an image ever offers only
+one architecture, that must be called out explicitly rather than resolved
+silently. Verified images (via `docker manifest inspect`, 2026-08-22):
+
+| Image | arm64 | amd64 |
+|---|---|---|
+| postgres:16 | ✅ | ✅ |
+| redis:7 | ✅ | ✅ |
+| minio/minio:latest | ✅ | ✅ |
+| python:3.12-slim-bookworm (api/worker placeholder) | ✅ | ✅ |
+| neo4j:5 | ✅ | ✅ |
+
+## 2. CAPEv2 (unit 52) limitation
+
+- CAPEv2 — the malware sandbox behind **unit 52** — requires **x86
+  virtualization** and **cannot run on the arm64 dev machine**.
+- The sandbox connector is therefore developed against a **mocked API**, with
+  the real endpoint **configurable to a remote x86 host** (`CAPE_API_URL`,
+  `CAPE_MODE`).
+- **We do not substitute a hosted analysis service.** Doing so would send
+  potentially sensitive samples off-box, which conflicts with the offline-mode
+  requirement for sensitive cases (rule **R9**: external lookups are
+  consent-gated and sample *upload* is off by default to prevent OPSEC leaks).
+- CAPE remains a **swappable backend behind the same connector interface** —
+  mock locally, remote real host in deployment.
+
+## 3. Compose profile split and reasoning
+
+The 16 GB dev machine cannot comfortably run the full stack at once, so
+services are split into profiles (CLAUDE.md §10):
+
+| Profile | Services | Purpose |
+|---|---|---|
+| `core` (default) | postgres, redis, minio, api | Everyday development; fits comfortably in 16 GB. |
+| `full` | core **+** neo4j + celery worker(s) | Graph correlation and async task work; heavier RAM. |
+
+Reasoning:
+
+- **neo4j is the memory hog.** A JVM heap plus page cache easily consumes
+  1–2 GB; keeping it out of the default profile keeps daily work light. In the
+  `full` profile its memory is explicitly bounded (heap + pagecache via env, and
+  a hard container cap — see `docker-compose.yml`).
+- **Celery workers** are only needed when exercising async pipelines; they add
+  process weight with no benefit to most day-to-day API/DB work.
+- Default local usage is therefore `core`. Bring up `full` only when working on
+  correlation or background tasks.
+
+## 4. Python
+
+- Python **3.12** via **pyenv** (`.python-version` → 3.12.11). **Never** the
+  system Python (this host ships 3.14 — do not use it).
+- `make install` creates `.venv` from the pyenv 3.12 interpreter.
+
+## 5. Image pinning (tags + digests)
+
+Reproducibility here is a **legal requirement**, not hardening: a forensic
+report must be able to state the exact tool versions used. A mutable tag
+(`:latest`, or even a moving `:16`) makes a report irreproducible, so every
+image is pinned by **both** a specific tag **and** its digest.
+
+The digests below are **index (manifest-list) digests**, not per-architecture
+digests, so multi-arch resolution is preserved: the arm64 dev host and the
+amd64 Windows target each pull their native image from the same pinned digest.
+
+| Image | Tag | Version | Index digest |
+|---|---|---|---|
+| postgres | `16` | 16.15 | `sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5` |
+| redis | `7` | 7.4.11 | `sha256:91d0f7e8c748ec7a4c2b4fb2c4f84edab794dd91d01e095e38dc906db9d684ab` |
+| minio | `RELEASE.2025-09-07T16-13-09Z` | — | `sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e` |
+| neo4j | `5` | 5.26.29-community | `sha256:89d577f2e49606de76441eca8cf7a0fe88e594cbaac4d2a3d86c6e59676e2b1e` |
+| python (api/worker placeholder) | `3.12-slim-bookworm` | 3.12.14 | `sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134` |
+
+Verified arm64 + amd64 via `docker manifest inspect` / `docker buildx imagetools
+inspect` on 2026-08-22.
+
+**Digests must be refreshed deliberately, never silently.** Bumping a tag or
+digest changes the tool versions a case was analysed with. Any change here is a
+reviewed, intentional act (its own commit, with justification) — never an
+incidental `docker pull` or an unpinned `:latest` creeping back in.
+
+## 6. WORM bucket provisioning
+
+MinIO **object-lock can only be enabled at bucket creation time**, and it
+**requires versioning**. A bucket created without object-lock **can never be
+converted** to a locked bucket afterwards.
+
+Whoever implements storage provisioning **must create the evidence bucket with
+object-lock enabled from the start** (`mc mb --with-lock`, or the SDK
+equivalent). This is the **foundation of R2** (immutable, re-verifiable hashes /
+WORM evidence) and **cannot be retrofitted** — a bucket that was created wrong
+must be recreated, and any evidence already written to it is on non-WORM
+storage.
+
+This skeleton provides the MinIO **server** and a persistent named volume only.
+It deliberately does **not** provision any bucket — that is the next session.
+
+## 7. Python package layout decision (do not re-litigate)
+
+The repository uses **flat top-level packages** exactly as listed in
+CLAUDE.md §8 — `core/`, `modules/`, `correlation/`, `agent/`, `api/` — directly
+under the repo root. There is **no nested `qaif/` package directory**. The name
+`qaif` is the **distribution/project name only** (see `pyproject.toml`
+`[project] name`).
+
+Consequence: importable packages are `core`, `modules`, `correlation`, `agent`,
+`api` (e.g. `from core.contracts import ...`). **`import qaif` does not and will
+not work.** Every path in the build playbook, the `pyproject.toml` package list,
+the mypy/pytest/coverage targets, and the container working directories depends
+on this. Do not introduce a `qaif/` package dir later without updating all of
+them.
+
+## 8. Sandbox / CAPEv2 (unit 52) — terminology note
+
+The term **"unit 52"** originates in the project handoff document, **not** the
+constitution (`CLAUDE.md`). The CAPEv2 ↔ unit-52 mapping is recorded **here
+only** (see §2 above). Do not add "unit 52" to `CLAUDE.md`.
