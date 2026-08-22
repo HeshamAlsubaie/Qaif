@@ -193,7 +193,45 @@ hours and corrupts the timeline. Populate each from its own source; leave
 `original_timezone` NULL when the source clock zone is genuinely unknown rather
 than guessing it from the acquisition zone.
 
-## 11. WORM orphan objects
+## 11. Database roles: migration vs. runtime vs. agent
+
+The platform connects to PostgreSQL under **three distinct roles**, never merged.
+Collapsing them defeats R5: the AI agent's read-only restriction only proves
+something if the *running system* genuinely connects as a restricted role. If the
+application connected as the owner, adding a SELECT-only agent role later would
+prove nothing about what the running system can do.
+
+| Role | Env var | Used by | Privileges |
+|---|---|---|---|
+| **owner** (`POSTGRES_USER`, e.g. `qaif`) | `DATABASE_URL` | **Migrations only** (Alembic). Also the schema owner. | Superuser/owner: full DDL. The append-only trigger still fires for it (it is a universal control), but it can run `ALTER TABLE`. Nothing at runtime should use this connection. |
+| **application** (`qaif_app`) | `APP_DATABASE_URL` | The **running platform** — ingestion, the evidence store, every ordinary read/write. | Full DML (SELECT/INSERT/UPDATE/DELETE) on non-append-only tables; **SELECT + INSERT only** on `chain_of_custody` and `audit_log` (UPDATE/DELETE/TRUNCATE revoked, R3); USAGE on sequences. |
+| **agent** (`qaif_agent`) | `AGENT_DATABASE_URL` | The **AI shadow agent** (Layer 5). *Created at Prompt 5.1 — not yet present.* | **SELECT only**, on everything (R5). No INSERT/UPDATE/DELETE anywhere. |
+
+**Where privileges vs. credentials live.** Migrations `0004`/`0005` manage the
+`qaif_app` role's *privileges* (create role, grants, revokes) — privilege
+management is reproducible schema state and belongs in migrations. The role's
+**LOGIN capability and password are never in a migration** (a password is a
+secret, R7). Deployment provisions the login out of band from the secret manager:
+
+```sql
+ALTER ROLE qaif_app WITH LOGIN PASSWORD '<from secret manager>';
+```
+
+The test suite does the same from the env-supplied dev password (see the
+`app_engine` fixture in `tests/conftest.py`), so tests connect as `qaif_app` for
+real rather than via `SET ROLE`. From Phase 2 on, the application session factory
+is bound to `qaif_app`, so every ingest/storage test exercises the real,
+least-privilege runtime role — a module that quietly needs more access than it
+should fails immediately, not at deployment.
+
+**Adding a table.** A new *non-append-only* table must add its own
+`GRANT SELECT, INSERT, UPDATE, DELETE ... TO qaif_app` in the migration that
+creates it. Grants are made per-table on an explicit allowlist, never
+`ON ALL TABLES`, so a blanket grant can never silently hand the append-only
+tables back their mutation rights. A new *append-only* table follows
+`chain_of_custody`/`audit_log`: trigger + `SELECT, INSERT` only.
+
+## 12. WORM orphan objects
 
 Evidence objects are content-addressed (keyed by SHA-256) and written to the
 object-lock bucket **before** the ingest database transaction commits. If that
