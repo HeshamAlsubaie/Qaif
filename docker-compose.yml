@@ -112,9 +112,10 @@ services:
       - path: .env
         required: false
     ports:
-      # Host port is configurable (default 8000 is often already bound on dev
-      # machines). Container always listens on 8000; set API_HOST_PORT in .env.
-      - "127.0.0.1:${API_HOST_PORT:-8080}:8000"
+      # Host port is configurable. Container always listens on 8000; set
+      # API_HOST_PORT in .env. Fallback is 8420 — 8000/8080/8090 are in use or
+      # high-collision on the dev host.
+      - "127.0.0.1:${API_HOST_PORT:-8420}:8000"
     depends_on:
       postgres:
         condition: service_healthy
