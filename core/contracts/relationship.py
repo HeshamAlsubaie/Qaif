@@ -1,0 +1,62 @@
+"""The Relationship model — a typed, evidence-backed edge between two entities."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .common import fill_zone_provenance, require_utc, validate_confidence
+from .entity import Entity
+
+
+class RelationshipType(StrEnum):
+    """The typed relationships correlation may express."""
+
+    RESOLVED_TO = "RESOLVED_TO"
+    CONNECTED_TO = "CONNECTED_TO"
+    SENT_FROM = "SENT_FROM"
+    CONTROLS = "CONTROLS"
+    FUNDED = "FUNDED"
+    EXECUTED_ON = "EXECUTED_ON"
+    AUTHENTICATED_AS = "AUTHENTICATED_AS"
+    ATTRIBUTED_TO = "ATTRIBUTED_TO"
+
+
+class Relationship(BaseModel):
+    """A directed edge from ``source`` to ``target``.
+
+    Every relationship must cite the evidence it derives from — a relationship
+    with no ``evidence_id`` fails validation (provenance is mandatory).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: Entity
+    target: Entity
+    relationship_type: RelationshipType
+    timestamp: datetime
+    timestamp_original_tz: str = Field(min_length=1)
+    confidence: float | None = None
+    source_module: str = Field(min_length=1)
+    evidence_id: str = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _record_original_timezone(cls, data: Any) -> Any:  # noqa: ANN401 (pydantic before-validator input is arbitrary)
+        """Capture the timestamp's original zone before UTC conversion (R8)."""
+        if not isinstance(data, dict):
+            return data
+        return fill_zone_provenance(data, {"timestamp": "timestamp_original_tz"})
+
+    @field_validator("timestamp", mode="after")
+    @classmethod
+    def _timestamp_must_be_utc(cls, value: datetime) -> datetime:
+        return require_utc(value)
+
+    @field_validator("confidence")
+    @classmethod
+    def _confidence_in_range(cls, value: float | None) -> float | None:
+        return validate_confidence(value)

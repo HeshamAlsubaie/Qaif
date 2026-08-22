@@ -1,0 +1,103 @@
+"""The ForensicModule protocol, its result container, and output validation.
+
+This is the single most important interface in the project (CLAUDE.md §4).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .common import VALID_OUTPUT_TYPES, OutputType
+from .entity import Entity
+from .finding import Finding
+from .relationship import Relationship
+
+
+class Artifact(BaseModel):
+    """A derived file produced by a module: hashed and traceable to evidence."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: Path
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    evidence_id: str = Field(min_length=1)
+
+
+class ModuleError(BaseModel):
+    """A non-fatal error a module wants to surface (never silently swallowed)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message: str = Field(min_length=1)
+    module_id: str | None = None
+    evidence_id: str | None = None
+    detail: str | None = None
+
+
+@runtime_checkable
+class Evidence(Protocol):
+    """The minimal, read-only view of evidence a module is allowed to see.
+
+    Deliberately narrow: a module receives a path to a *verified copy* in its
+    workdir (R1) and never the original. The full evidence record, including
+    chain of custody, lives in Layer 2 (``core.evidence``); any concrete
+    implementation there structurally satisfies this protocol.
+    """
+
+    evidence_id: str
+    sha256: str
+
+
+@runtime_checkable
+class ForensicModule(Protocol):
+    """Every ingestion and analysis module implements exactly this (§4)."""
+
+    module_id: str
+    module_version: str
+    output_type: OutputType
+
+    def supports(self, evidence: Evidence) -> bool: ...
+
+    def analyze(self, evidence: Evidence, workdir: Path) -> ModuleResult: ...
+
+
+@dataclass(frozen=True)
+class ModuleResult:
+    """What a module returns. Modules never write to the database directly;
+    they return results and the core persists them (§4)."""
+
+    entities: list[Entity] = field(default_factory=list)
+    relationships: list[Relationship] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+    artifacts: list[Artifact] = field(default_factory=list)
+    errors: list[ModuleError] = field(default_factory=list)
+
+
+def _check_confidence_presence(output_type: str, confidence: float | None, context: str) -> None:
+    if output_type == "probabilistic" and confidence is None:
+        raise ValueError(f"{context}: a probabilistic module must set a confidence (§4)")
+    if output_type == "confirmed" and confidence is not None:
+        raise ValueError(f"{context}: a confirmed module must not set a confidence (R4)")
+
+
+def validate_result(output_type: str, result: ModuleResult) -> None:
+    """Enforce §4/R4: a probabilistic module must set a confidence on every
+    entity and relationship it emits; a confirmed module must set none.
+
+    This is the boundary check the core runs before persisting a module's
+    output. Raises ``ValueError`` on the first violation.
+    """
+    if output_type not in VALID_OUTPUT_TYPES:
+        raise ValueError(
+            f"output_type must be one of {sorted(VALID_OUTPUT_TYPES)}; got {output_type!r}"
+        )
+    for entity in result.entities:
+        _check_confidence_presence(
+            output_type, entity.confidence, f"entity {entity.entity_type.value}:{entity.value}"
+        )
+    for relationship in result.relationships:
+        _check_confidence_presence(output_type, relationship.confidence, "relationship")

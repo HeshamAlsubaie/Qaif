@@ -20,6 +20,8 @@ dependencies = [
     "redis>=5.0",
     "neo4j>=5.24,<6",  # match the neo4j:5 server; 6.x is unverified against it
     "minio>=7.2",
+    "pycryptodome>=3.20",  # Keccak-256 for EIP-55; stdlib sha3 is NIST SHA3, not Keccak
+    "idna>=3.7",  # IDNA2008/UTS-46 domain encoding; stdlib idna codec is IDNA2003
 ]
 
 [project.optional-dependencies]
@@ -74,6 +76,10 @@ select = [
     "T20",           # flake8-print (no stray print in forensic code)
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Tests need not carry full type annotations (mypy does not type-check them).
+"tests/**" = ["ANN"]
+
 [tool.ruff.format]
 line-ending = "lf"   # §10: LF only — Windows target must not corrupt files
 
@@ -88,7 +94,15 @@ warn_redundant_casts = true
 warn_unused_ignores = true
 disallow_any_generics = true
 no_implicit_reexport = true
-exclude = ["\\.venv", "frontend", "datasets", "labs"]
+# Tests are exercised by pytest and linted by ruff, but not type-checked under
+# mypy --strict (pydantic ValidationError paths and **kwargs helpers make strict
+# typing of tests high-noise, low-value). Implementation code is fully strict.
+exclude = ["\\.venv", "frontend", "datasets", "labs", "tests"]
+
+[[tool.mypy.overrides]]
+# pycryptodome ships no type stubs; used only for Keccak-256 in entity.py.
+module = ["Crypto.*"]
+ignore_missing_imports = true
 
 # ---------------------------------------------------------------------------
 # pytest + coverage (§7)
