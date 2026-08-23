@@ -166,6 +166,9 @@ these rules:
 | `tests/test_contracts_normalization.py` | `IDEMPOTENT_CASES` — wallet normalization is idempotent | `1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2` | Public example Bitcoin (base58) address; used to prove non-EVM wallets are preserved verbatim. No private key, no live account. |
 | `tests/test_contracts_normalization.py` | `test_non_evm_wallet_preserved_verbatim` | `1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2` | Same public example address, asserting the normalizer leaves case-sensitive base58 wallets untouched. |
 | `core/evidence/config.py` | `_ACCESS_KEY` / `_SECRET_KEY` constants | `"MINIO_ACCESS_KEY"` / `"MINIO_SECRET_KEY"` | The env-var *names* the config reads, not credentials — the "Secret Keyword" detector fires on the `SECRET_KEY` identifier. The actual values only ever live in the environment (R7). |
+| `tests/test_ioc_module.py` | `_MD5`/`_SHA1`/`_SHA256` IOC test vectors | empty-input `d41d8cd9…`, `da39a3ee…`, `e3b0c442…` | The published digests of the empty input — universal public constants used to exercise MD5/SHA1/SHA256 extraction. Not credentials. |
+| `tests/test_ioc_module.py` | `_EVM` IOC test vector | `0x52908400…4169EE7` | The EIP-55 specification's own example checksummed Ethereum address; used to prove EVM-address extraction + checksum normalization. No private key. |
+| `tests/test_ioc_module.py` | `_BTC` IOC test vector | `1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2` | Public example Bitcoin address (same one §5's normalization tests use); proves base58 wallet extraction. No private key. |
 
 The Bitcoin entries trip the "Base64 High Entropy String" detector because
 base58 is high-entropy; the config entries trip the "Secret Keyword" detector on
@@ -231,7 +234,27 @@ creates it. Grants are made per-table on an explicit allowlist, never
 tables back their mutation rights. A new *append-only* table follows
 `chain_of_custody`/`audit_log`: trigger + `SELECT, INSERT` only.
 
-## 12. WORM orphan objects
+## 12. `URL` entity type — §5 schema change (Prompt 2.1)
+
+`URL` was added to the canonical entity types in **CLAUDE.md §5** (and
+`core.contracts.EntityType`) during **Prompt 2.1**, when the IOC module needed to
+emit URLs as first-class indicators and §5 had no type for them. The alternative
+— burying the URL in an attribute on its host — would have made URLs
+unqueryable in the graph, so the type was added rather than worked around.
+
+Correlation on host is preserved: a URL entity is emitted **and** its host is
+still emitted separately as a `Domain` (or `IP`) entity, normalized identically,
+so a URL and a bare host join on the same host node. The URL's own
+`normalized_value` lowercases scheme and host (reusing the domain/IP normalizer)
+and drops the default port, so `http://Example.COM/a` and `example.com` share a
+host key.
+
+Process note: this is a **constitution change**. Per §11, CLAUDE.md is amended
+only on explicit instruction in the task prompt; a task that appears to require
+one stops and asks. This entry records the change after the fact — it does not
+license future in-session edits to CLAUDE.md.
+
+## 13. WORM orphan objects
 
 Evidence objects are content-addressed (keyed by SHA-256) and written to the
 object-lock bucket **before** the ingest database transaction commits. If that

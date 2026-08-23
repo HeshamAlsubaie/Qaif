@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import idna
 from Crypto.Hash import keccak
@@ -21,6 +22,7 @@ class EntityType(StrEnum):
 
     IP = "IP"
     DOMAIN = "Domain"
+    URL = "URL"
     FILE_HASH = "FileHash"
     WALLET = "Wallet"
     TRANSACTION = "Transaction"
@@ -126,9 +128,58 @@ def _normalize_email(value: str) -> str:
     return f"{local}@{_normalize_domain(domain)}"
 
 
+# Scheme -> default port, dropped from a normalized URL so ``http://h`` and
+# ``http://h:80`` are one join key.
+_DEFAULT_PORTS: dict[str, int] = {
+    "http": 80,
+    "https": 443,
+    "ftp": 21,
+    "ws": 80,
+    "wss": 443,
+}
+
+
+def _normalize_url(value: str) -> str:
+    """Canonicalize a URL so it shares its host's join key with a bare host.
+
+    Lowercases the scheme, canonicalizes the host with the *same* rules a
+    :class:`EntityType.DOMAIN`/``IP`` uses (so ``http://Example.COM/a`` and the
+    bare domain ``example.com`` correlate on host), drops the scheme's default
+    port, and preserves userinfo, path, query, and fragment verbatim (they are
+    case- and content-significant). An input without a parseable host is returned
+    stripped rather than mangled — value validity is a module concern.
+    """
+    stripped = value.strip()
+    parsed = urlsplit(stripped)
+    hostname = parsed.hostname
+    if not parsed.scheme or hostname is None:
+        return stripped
+    scheme = parsed.scheme.lower()
+    try:
+        ip_obj = ipaddress.ip_address(hostname)
+    except ValueError:
+        norm_host = _normalize_domain(hostname)
+    else:
+        norm_host = f"[{ip_obj}]" if ip_obj.version == 6 else str(ip_obj)
+    userinfo = ""
+    if parsed.username:
+        userinfo = parsed.username
+        if parsed.password is not None:
+            userinfo += f":{parsed.password}"
+        userinfo += "@"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    port_part = f":{port}" if port is not None and _DEFAULT_PORTS.get(scheme) != port else ""
+    netloc = f"{userinfo}{norm_host}{port_part}"
+    return urlunsplit((scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+
 _NORMALIZERS: dict[EntityType, Callable[[str], str]] = {
     EntityType.DOMAIN: _normalize_domain,
     EntityType.IP: _normalize_ip,
+    EntityType.URL: _normalize_url,
     EntityType.WALLET: _normalize_wallet,
     EntityType.FILE_HASH: _normalize_file_hash,
     EntityType.EMAIL_ADDRESS: _normalize_email,

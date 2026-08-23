@@ -15,6 +15,7 @@ NAIVE = datetime(2024, 1, 1, 12, 0, 0)  # noqa: DTZ001 (intentionally naive)
 CANONICAL_TYPES = {
     "IP",
     "Domain",
+    "URL",
     "FileHash",
     "Wallet",
     "Transaction",
@@ -53,7 +54,7 @@ def make_entity(**overrides):
 
 def test_entity_type_enum_is_exactly_the_canonical_set():
     assert {member.value for member in EntityType} == CANONICAL_TYPES
-    assert len(EntityType) == 23  # not one more, not one fewer
+    assert len(EntityType) == 24  # not one more, not one fewer
 
 
 def test_minimal_confirmed_entity():

@@ -34,6 +34,16 @@ dev = [
     "detect-secrets>=1.5",
     "pre-commit>=3.8",
 ]
+# Optional native dependency for real YARA scanning (modules.ingestion.ioc). The
+# module imports it lazily and injects a scanner in tests, so it is not required
+# to run the suite; install it where file scanning is needed.
+yara = [
+    "yara-python>=4.3",
+]
+
+# Modules are discovered via this entry-point group (core.contracts.registry).
+[project.entry-points."qaif.modules"]
+"ingestion.ioc" = "modules.ingestion.ioc:build_module"
 
 # §8 defines a multi-package repo (core/, modules/, correlation/, agent/, api/)
 # under the `qaif` distribution rather than a single nested qaif/ package dir.
@@ -49,6 +59,7 @@ packages = [
     "core.db",
     "modules",
     "modules.ingestion",
+    "modules.ingestion.ioc",
     "modules.analysis",
     "correlation",
     "agent",
@@ -106,6 +117,12 @@ exclude = ["\\.venv", "frontend", "datasets", "labs", "tests", "core/db/migratio
 [[tool.mypy.overrides]]
 # pycryptodome ships no type stubs; used only for Keccak-256 in entity.py.
 module = ["Crypto.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# yara-python is an optional native dependency, imported lazily in the IOC
+# module's default scanner; it ships no stubs and may be absent.
+module = ["yara"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------------------
