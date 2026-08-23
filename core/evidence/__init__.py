@@ -29,6 +29,7 @@ from .ingest import (
 )
 from .models import ChainOfCustody, CustodyAction
 from .storage import EvidenceStore, StoredObject, client_from_config
+from .view import EvidenceView
 
 __all__ = [
     "CHUNK_SIZE",
@@ -43,6 +44,7 @@ __all__ = [
     "EvidenceNotFoundError",
     "EvidenceStore",
     "EvidenceStoreMisconfigured",
+    "EvidenceView",
     "FileDigests",
     "IngestResult",
     "MinioConfig",

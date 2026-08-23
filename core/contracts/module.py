@@ -42,14 +42,24 @@ class ModuleError(BaseModel):
 class Evidence(Protocol):
     """The minimal, read-only view of evidence a module is allowed to see.
 
-    Deliberately narrow: a module receives a path to a *verified copy* in its
-    workdir (R1) and never the original. The full evidence record, including
-    chain of custody, lives in Layer 2 (``core.evidence``); any concrete
-    implementation there structurally satisfies this protocol.
+    Deliberately narrow and structural: a module is handed the path to a
+    *verified copy* (R1) — explicitly, via :attr:`copy_path`, never by scanning a
+    directory — plus the metadata it needs to decide support and record
+    provenance. It carries **no** chain of custody, no storage handles, and no
+    database access. The full evidence record lives in Layer 2
+    (``core.evidence``); ``core.evidence.EvidenceView`` is the concrete type that
+    structurally satisfies this protocol.
+
+    A module must open ``copy_path`` and nothing else; it must never touch the
+    original evidence object (R1).
     """
 
     evidence_id: str
     sha256: str
+    copy_path: Path
+    original_filename: str
+    evidence_type: str
+    size_bytes: int
 
 
 @runtime_checkable

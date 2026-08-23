@@ -1,6 +1,6 @@
 """Tests for core.contracts.module — ModuleResult, Artifact, ModuleError, validate_result."""
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,12 +11,14 @@ from core.contracts import (
     Artifact,
     Entity,
     EntityType,
+    Evidence,
     ModuleError,
     ModuleResult,
     Relationship,
     RelationshipType,
     validate_result,
 )
+from core.evidence.view import EvidenceView
 
 AWARE = datetime(2024, 1, 1, tzinfo=UTC)
 
@@ -124,3 +126,34 @@ def test_confirmed_relationship_with_confidence_rejected():
 def test_validate_result_rejects_unknown_output_type():
     with pytest.raises(ValueError, match="output_type"):
         validate_result("nonsense", ModuleResult())
+
+
+# --- Evidence view: the read-only structural protocol modules receive ---------
+
+
+def test_evidence_view_structurally_satisfies_protocol():
+    # The concrete core.evidence view must satisfy the contract's Evidence protocol
+    # — including copy_path and the metadata a module needs to route and provenance.
+    view = EvidenceView(
+        evidence_id="1",
+        sha256="a" * 64,
+        copy_path=Path("/wd/copy.txt"),
+        original_filename="copy.txt",
+        evidence_type="text",
+        size_bytes=42,
+    )
+    assert isinstance(view, Evidence)  # runtime_checkable structural check
+
+
+def test_evidence_view_missing_copy_path_is_rejected():
+    # A view without copy_path does not satisfy the protocol: modules must be
+    # handed the verified copy explicitly, never left to discover it.
+    @dataclass(frozen=True)
+    class NoCopyPath:
+        evidence_id: str = "1"
+        sha256: str = "a" * 64
+        original_filename: str = "f.txt"
+        evidence_type: str = "text"
+        size_bytes: int = 0
+
+    assert not isinstance(NoCopyPath(), Evidence)
