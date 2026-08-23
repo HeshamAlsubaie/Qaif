@@ -285,3 +285,40 @@ evidence row does not persist, but the object already written to the WORM bucket
 Do not add orphan-cleanup logic. A bounded number of unreferenced,
 content-addressed objects is the expected cost of never being able to delete
 evidence.
+
+## 14. Tool behaviour findings
+
+Findings about how external tools *actually* behave, as opposed to how their
+documentation or defaults suggest they behave. These are forensic findings, not
+build notes: each is the kind of defect that produces a **missed correlation**
+rather than a crash, and a missed correlation is invisible — nothing errors, the
+investigator simply never sees the link.
+
+### Zeek `hash-all-files` omits SHA-256
+
+**Finding.** Zeek 7.0.10's bundled `policy/frameworks/files/hash-all-files.zeek`
+enables the **MD5 and SHA1 file analyzers only — not SHA-256** (verified by
+reading the script inside the pinned image: it calls `Files::add_analyzer` for
+`ANALYZER_MD5` and `ANALYZER_SHA1` and nothing else). A module that loads that
+policy and trusts it receives files.log records with no `sha256` field.
+
+**Why it matters.** Entity normalization and cross-source correlation in the
+Evidence Map are keyed on **SHA-256** (`FileHash` normalizes to lowercase hex and
+the graph joins on it). A file hashed only as MD5/SHA1 therefore **cannot join**
+the same node as the identical sample reported by the sandbox, CTI, or darkweb
+connectors — the PCAP-to-sample-to-family link silently never forms. Nothing
+fails; the correlation is simply absent.
+
+**The fix.** `modules/ingestion/network/zeek_scripts/hash-files.zeek` registers
+the SHA-256 analyzer explicitly (alongside MD5 and SHA1) and is loaded **in place
+of** the bundled policy. The network module's Zeek invocation loads this script,
+so files.log always carries `sha256`.
+
+**The general rule this establishes.** *Verify a tool's actual output against a
+known-value assertion before trusting its defaults.* An integration test for an
+external engine must compare against an **independently computed** value — here,
+the network integration test asserts the emitted `FileHash` equals
+`sha256(FILE_CONTENT)` computed in Python from the bytes served in the sample
+PCAP. It must **never** assert against a fixture written from the same assumption
+as the parser: that only confirms the code agrees with itself, and would have
+happily passed while every real SHA-256 went missing.
