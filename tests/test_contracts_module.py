@@ -81,6 +81,18 @@ def test_artifact_requires_evidence_id():
         Artifact(path=Path("x"), sha256="a" * 64, evidence_id="")
 
 
+def test_artifact_attributes_default_empty_and_accept_provenance():
+    bare = Artifact(path=Path("x"), sha256="a" * 64, evidence_id="ev-1")
+    assert bare.attributes == {}
+    with_prov = Artifact(
+        path=Path("conn.log"),
+        sha256="a" * 64,
+        evidence_id="ev-1",
+        attributes={"image": "zeek/zeek:7.0.10@sha256:dead", "tool_version": "zeek 7.0.10"},
+    )
+    assert with_prov.attributes["tool_version"] == "zeek 7.0.10"
+
+
 def test_module_error_requires_message():
     with pytest.raises(ValidationError):
         ModuleError(message="")

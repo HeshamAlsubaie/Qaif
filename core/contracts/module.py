@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,13 +18,21 @@ from .relationship import Relationship
 
 
 class Artifact(BaseModel):
-    """A derived file produced by a module: hashed and traceable to evidence."""
+    """A derived file produced by a module: hashed and traceable to evidence.
+
+    ``attributes`` carries provenance a derived file needs to be reproducible —
+    for a tool-produced log, the exact image digest and tool version that
+    generated it (Prompt 6.3: a report must list tools and versions; an artifact
+    whose producing version is unknown cannot be reproduced years later). It
+    mirrors :attr:`core.contracts.Entity.attributes`.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     path: Path
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     evidence_id: str = Field(min_length=1)
+    attributes: dict[str, Any] = Field(default_factory=dict)
 
 
 class ModuleError(BaseModel):
@@ -52,14 +60,23 @@ class Evidence(Protocol):
 
     A module must open ``copy_path`` and nothing else; it must never touch the
     original evidence object (R1).
+
+    Members are declared read-only (properties), so an immutable implementation
+    such as ``core.evidence.EvidenceView`` (a frozen dataclass) satisfies it.
     """
 
-    evidence_id: str
-    sha256: str
-    copy_path: Path
-    original_filename: str
-    evidence_type: str
-    size_bytes: int
+    @property
+    def evidence_id(self) -> str: ...
+    @property
+    def sha256(self) -> str: ...
+    @property
+    def copy_path(self) -> Path: ...
+    @property
+    def original_filename(self) -> str: ...
+    @property
+    def evidence_type(self) -> str: ...
+    @property
+    def size_bytes(self) -> int: ...
 
 
 @runtime_checkable

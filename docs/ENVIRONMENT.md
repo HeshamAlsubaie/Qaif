@@ -93,9 +93,19 @@ amd64 Windows target each pull their native image from the same pinned digest.
 | minio | `RELEASE.2025-09-07T16-13-09Z` | — | `sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e` |
 | neo4j | `5` | 5.26.29-community | `sha256:89d577f2e49606de76441eca8cf7a0fe88e594cbaac4d2a3d86c6e59676e2b1e` |
 | python (api/worker placeholder) | `3.12-slim-bookworm` | 3.12.14 | `sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134` |
+| zeek (ingestion.network tool) | `7.0.10` | 7.0.10 | `sha256:7536d65893e2da883523f930abcab4e4ba7f9f1c3d9a9dce4c8345078c1388dd` |
+| suricata — `jasonish/suricata` (ingestion.network tool) | `7.0` | 7.0.x (7.0.17 observed) | `sha256:512d16c29c2b7749be672eb2c21ca4b287c6d03f0a36c804241b7aad0be06972` |
 
 Verified arm64 + amd64 via `docker manifest inspect` / `docker buildx imagetools
-inspect` on 2026-08-22.
+inspect` on 2026-08-22 (Zeek/Suricata added 2026-08-23).
+
+**Zeek and Suricata are tool images, not compose services.** They are invoked
+one-shot by `modules.ingestion.network` (never installed on the arm64/macOS dev
+host, which has no apt — §1/§10), pinned in `modules/ingestion/network/config.py`.
+Both publish linux/arm64 + linux/amd64, so they resolve arm64-native by index
+digest with no `--platform` and no emulation. The `jasonish/suricata` image is the
+OISF-maintained Suricata Docker image (maintainer Jason Ish); the `7.0` tag is a
+moving pointer within the 7.0 LTS line, so the digest above is what pins it.
 
 **Digests must be refreshed deliberately, never silently.** Bumping a tag or
 digest changes the tool versions a case was analysed with. Any change here is a

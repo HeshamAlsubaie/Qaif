@@ -1,0 +1,3 @@
+{"timestamp":"2020-06-05T12:33:19.305988+0000","event_type":"alert","src_ip":"10.0.0.5","dest_ip":"93.184.216.34","alert":{"signature_id":2100498,"signature":"GPL ATTACK_RESPONSE id check returned root","severity":2,"category":"Potentially Bad Traffic"}}
+{"timestamp":"2020-06-05T12:33:22.100000+0000","event_type":"alert","src_ip":"10.0.0.5","dest_ip":"8.8.8.8","alert":{"signature_id":2013028,"signature":"ET POLICY curl User-Agent Outbound","severity":1,"category":"Attempted Information Leak"}}
+{"timestamp":"2020-06-05T12:33:25.000000+0000","event_type":"flow","src_ip":"10.0.0.5","dest_ip":"8.8.8.8"}

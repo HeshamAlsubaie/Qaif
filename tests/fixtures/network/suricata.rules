@@ -1,0 +1,1 @@
+alert http any any -> any any (msg:"TEST curl UA"; content:"curl"; http_user_agent; sid:2013028; rev:1;)

@@ -1,0 +1,2 @@
+{"ts":1591360399.305988,"uid":"Cabc1","id.orig_h":"10.0.0.5","id.orig_p":40000,"id.resp_h":"93.184.216.34","id.resp_p":80,"proto":"tcp"}
+{"ts":1591360402.100000,"uid":"Cdef2","id.orig_h":"10.0.0.5","id.orig_p":40001,"id.resp_h":"8.8.8.8","id.resp_p":53,"proto":"udp"}

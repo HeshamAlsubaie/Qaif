@@ -1,0 +1,2 @@
+{"ts":1591360399.200000,"uid":"Cdef2","id.orig_h":"10.0.0.5","query":"example.com","qtype_name":"A","answers":["93.184.216.34"]}
+{"ts":1591360405.000000,"uid":"Cghi3","id.orig_h":"10.0.0.5","query":"malware.test","qtype_name":"A","answers":[]}

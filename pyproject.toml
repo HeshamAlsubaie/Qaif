@@ -44,6 +44,7 @@ yara = [
 # Modules are discovered via this entry-point group (core.contracts.registry).
 [project.entry-points."qaif.modules"]
 "ingestion.ioc" = "modules.ingestion.ioc:build_module"
+"ingestion.network" = "modules.ingestion.network:build_module"
 
 # §8 defines a multi-package repo (core/, modules/, correlation/, agent/, api/)
 # under the `qaif` distribution rather than a single nested qaif/ package dir.
@@ -60,11 +61,16 @@ packages = [
     "modules",
     "modules.ingestion",
     "modules.ingestion.ioc",
+    "modules.ingestion.network",
     "modules.analysis",
     "correlation",
     "agent",
     "api",
 ]
+
+# Ship the bundled Zeek policy script with the network module.
+[tool.setuptools.package-data]
+"modules.ingestion.network" = ["zeek_scripts/*.zeek"]
 
 # ---------------------------------------------------------------------------
 # ruff — formatter + linter (§7)
@@ -125,13 +131,21 @@ ignore_missing_imports = true
 module = ["yara"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# Celery ships no type stubs / py.typed; used only for the network module's task.
+module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
 # ---------------------------------------------------------------------------
 # pytest + coverage (§7)
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
 minversion = "8.0"
 testpaths = ["tests"]
-addopts = "--cov=core --cov=modules --cov=correlation --cov=agent --cov=api --cov-report=term-missing --strict-markers"
+addopts = "--cov=core --cov=modules --cov=correlation --cov=agent --cov=api --cov-report=term-missing --strict-markers -m 'not integration'"
+markers = [
+    "integration: runs real external containers (Docker) and pulls large images; deselected by default. Run explicitly with `pytest -m integration`.",
+]
 
 [tool.coverage.run]
 branch = true
