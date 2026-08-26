@@ -26,11 +26,12 @@ from pathlib import Path
 # public block explorers; the darkweb module sets the same precedent with its
 # DEFAULT_FEED_BASE_URL constant.
 # Blockstream Esplora is the PRIMARY: keyless and verified working on a real call
-# (see docs/ENVIRONMENT.md §14). Blockchain.com is the FALLBACK: its Data API path
-# as wired 404s on a live call, so it must not gate a trace — forensic reliability
-# follows what makes a successful verified call, not what carries a key.
+# (see docs/ENVIRONMENT.md §14). The authenticated Blockchain.com Explorer Gateway
+# is the FALLBACK: it works with a keyed header call, but its rate limits are not
+# numerically documented, so it is not trusted to gate a multi-hop trace — forensic
+# reliability follows what makes a successful verified call, not what carries a key.
 DEFAULT_BITCOIN_PRIMARY_URL = "https://blockstream.info/api"
-DEFAULT_BITCOIN_FALLBACK_URL = "https://blockchain.info"
+DEFAULT_BITCOIN_FALLBACK_URL = "https://api.blockchain.info/explorer-gateway-kt"
 # Etherscan V2 (V1 is deprecated; a current free key requires V2 with an explicit
 # chainid — see docs/ENVIRONMENT.md §14). chainid 1 = Ethereum mainnet.
 DEFAULT_EVM_URL = "https://api.etherscan.io/v2/api"
@@ -54,6 +55,9 @@ class CryptoTraceConfig:
     * ``min_query_interval_seconds`` / ``max_retries`` — throttle real calls and
       back off on HTTP 429.
     * ``*_url`` — swappable backend endpoints.
+    * ``bitcoin_fallback_max_pages`` — cap on offset-paginated pages the Blockchain.com
+      fallback fetches per address, so a high-volume address cannot trigger a
+      self-inflicted DoS (the engine's ``breadth_cap`` trims expansion regardless).
     * ``blockchain_com_api_key`` / ``etherscan_api_key`` — from env only (R7).
     """
 
@@ -70,6 +74,7 @@ class CryptoTraceConfig:
     cache_ttl_seconds: int = 86_400
     bitcoin_primary_url: str = DEFAULT_BITCOIN_PRIMARY_URL
     bitcoin_fallback_url: str = DEFAULT_BITCOIN_FALLBACK_URL
+    bitcoin_fallback_max_pages: int = 10
     evm_url: str = DEFAULT_EVM_URL
     evm_chain: str = "ethereum"
     evm_chainid: int = DEFAULT_EVM_CHAINID
@@ -131,6 +136,7 @@ class CryptoTraceConfig:
             bitcoin_fallback_url=(
                 os.environ.get("BITCOIN_FALLBACK_URL") or DEFAULT_BITCOIN_FALLBACK_URL
             ),
+            bitcoin_fallback_max_pages=int(os.environ.get("BITCOIN_FALLBACK_MAX_PAGES", "10")),
             evm_url=os.environ.get("EVM_EXPLORER_URL") or DEFAULT_EVM_URL,
             evm_chain=os.environ.get("EVM_CHAIN") or "ethereum",
             evm_chainid=int(os.environ.get("EVM_CHAINID", str(DEFAULT_EVM_CHAINID))),

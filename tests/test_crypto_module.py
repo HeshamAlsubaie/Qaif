@@ -7,7 +7,8 @@ Every claim the task makes has a test that proves it:
 
 * the hard depth cap stops a trace at the ceiling;
 * a breadth truncation is RECORDED, never silent;
-* the keyless Blockstream fallback engages on primary error/rate-limit;
+* the fallback engages on primary error/rate-limit (Blockstream is primary,
+  the authenticated Blockchain.com gateway is the fallback);
 * a re-run hits cache and makes zero network calls;
 * Wallet normalization delegates to the shared contract (BTC + EIP-55);
 * a probabilistic entity without confidence is rejected by the contract;
@@ -15,8 +16,10 @@ Every claim the task makes has a test that proves it:
 * FUNDED relationships carry the txid as evidence_id;
 * no wallet is emitted with an exchange/mixer/service label.
 
-One integration test (``@pytest.mark.integration``) runs a shallow real trace; it
-is deselected by default and skips unless public reference addresses are provided.
+Integration tests (``@pytest.mark.integration``) run shallow real traces against the
+live explorers — Blockstream (primary), the authenticated Blockchain.com gateway
+(keyed fallback), and Etherscan V2 (EVM). They are deselected by default and skip
+unless public reference addresses (and, for the keyed paths, real API keys) are set.
 """
 
 from __future__ import annotations
@@ -118,14 +121,24 @@ class FakeSource:
 
 
 class FakeHttp:
-    """A JsonHttpClient stand-in returning queued payloads and recording URLs."""
+    """A JsonHttpClient stand-in returning queued payloads and recording calls."""
 
     def __init__(self, payloads: list[Any]) -> None:
         self._payloads = list(payloads)
         self.urls: list[str] = []
+        self.bodies: list[Any] = []
+        self.headers: list[dict[str, str]] = []
 
     def get_json(self, url: str) -> Any:
         self.urls.append(url)
+        return self._payloads.pop(0)
+
+    def post_json(
+        self, url: str, body: dict[str, Any], extra_headers: dict[str, str] | None = None
+    ) -> Any:
+        self.urls.append(url)
+        self.bodies.append(body)
+        self.headers.append(extra_headers or {})
         return self._payloads.pop(0)
 
 
@@ -657,19 +670,29 @@ def test_http_client_wraps_non_429_http_errors() -> None:
 # --- backend parsing (real response shapes, mocked transport) --------------
 
 
-def test_blockchain_com_parses_rawaddr_and_rawtx() -> None:
-    rawaddr = {
-        "txs": [
-            {
-                "hash": "h1",
-                "time": 1709294400,
-                "inputs": [{"prev_out": {"addr": "A", "value": 150000000}}],
-                "out": [{"addr": "B", "value": 100000000}, {"addr": "C", "value": 50000000}],
-            }
-        ]
+def _gw_tx(txid: str, time: int | None, ins: list[Any], outs: list[Any]) -> dict[str, Any]:
+    """One HaskoinTransactionResponse-shaped tx (the authenticated gateway shape)."""
+    return {
+        "txId": txid,
+        "time": time,
+        "inputs": [{"address": a, "value": v} for a, v in ins],
+        "outputs": [{"address": a, "value": v} for a, v in outs],
     }
-    http = FakeHttp([rawaddr])
-    source = BlockchainComSource("https://blockchain.info", http, api_key="k")  # type: ignore[arg-type]
+
+
+def test_blockchain_com_gateway_parses_address_transactions() -> None:
+    # One short page (< limit) => a single POST, no second page requested.
+    page0 = {
+        "transactions": [
+            _gw_tx("h1", 1709294400, [("A", 150000000)], [("B", 100000000), ("C", 50000000)])
+        ],
+        "limit": 50,
+        "offset": 0,
+    }
+    http = FakeHttp([page0])
+    source = BlockchainComSource(
+        "https://api.blockchain.info/explorer-gateway-kt", http, api_key="k"
+    )  # type: ignore[arg-type]
     txs = source.address_transactions("A")
     assert len(txs) == 1
     tx = txs[0]
@@ -677,21 +700,73 @@ def test_blockchain_com_parses_rawaddr_and_rawtx() -> None:
     assert tx.timestamp == datetime.fromtimestamp(1709294400, tz=UTC)
     assert tx.inputs[0].address == "A" and tx.inputs[0].amount == Decimal("1.5")
     assert {o.address for o in tx.outputs} == {"B", "C"}
-    assert "api_code=k" in http.urls[0]  # the key was applied (from config, not source)
+    # POST to the /btc/address/transactions path, key in the X-Explorer-Auth-Key header
+    # (never a query param), offset-paginated body.
+    assert http.urls[0].endswith("/btc/address/transactions")
+    assert http.headers[0] == {"X-Explorer-Auth-Key": "k"}
+    assert http.bodies[0] == {"address": "A", "limit": 50, "offset": 0}
+    assert len(http.urls) == 1  # a short page stops pagination
 
 
-def test_blockchain_com_rawtx_shape() -> None:
-    rawtx = {"hash": "t", "time": None, "inputs": [], "out": [{"addr": "Z", "value": 1}]}
-    source = BlockchainComSource("https://blockchain.info", FakeHttp([rawtx]), None)  # type: ignore[arg-type]
+def test_blockchain_com_gateway_follows_pages_until_short_page() -> None:
+    full = {"transactions": [_gw_tx(f"t{i}", 1, [("A", 1)], [("B", 1)]) for i in range(50)]}
+    tail = {"transactions": [_gw_tx("last", 1, [("A", 1)], [("B", 1)])]}
+    http = FakeHttp([full, tail])
+    source = BlockchainComSource("https://api.blockchain.info/explorer-gateway-kt", http)  # type: ignore[arg-type]
+    txs = source.address_transactions("A")
+    assert len(txs) == 51  # 50 (page 0) + 1 (page 1, short => stop)
+    assert [b["offset"] for b in http.bodies] == [0, 50]  # offset advanced by the page limit
+    assert http.headers[0] == {}  # no key => no auth header sent
+
+
+def test_blockchain_com_gateway_max_pages_caps_pagination() -> None:
+    full = {"transactions": [_gw_tx(f"t{i}", 1, [("A", 1)], [("B", 1)]) for i in range(50)]}
+    http = FakeHttp([full, full, full])  # every page full; cap must stop the loop
+    source = BlockchainComSource(
+        "https://api.blockchain.info/explorer-gateway-kt", http, max_pages=2
+    )  # type: ignore[arg-type]
+    txs = source.address_transactions("A")
+    assert len(txs) == 100  # exactly max_pages (2) pages, not a runaway
+    assert len(http.urls) == 2
+
+
+def test_blockchain_com_gateway_end_of_pages_error_body_stops_not_raises() -> None:
+    # Past the last page the gateway returns an {"error": ...} body, not an empty list.
+    full = {"transactions": [_gw_tx(f"t{i}", 1, [("A", 1)], [("B", 1)]) for i in range(50)]}
+    err = {
+        "error": {"code": "BAD_REQUEST", "message": "Haskoin getAddressTransactions returned 404"}
+    }
+    http = FakeHttp([full, err])
+    source = BlockchainComSource("https://api.blockchain.info/explorer-gateway-kt", http)  # type: ignore[arg-type]
+    txs = source.address_transactions("A")
+    assert len(txs) == 50  # the error page is treated as end-of-pages, not a failure
+
+
+def test_blockchain_com_gateway_single_tx_shape() -> None:
+    tx_payload = _gw_tx("t", None, [], [("Z", 1)])
+    http = FakeHttp([tx_payload])
+    source = BlockchainComSource(
+        "https://api.blockchain.info/explorer-gateway-kt", http, api_key="k"
+    )  # type: ignore[arg-type]
     tx = source.transaction("t")
     assert tx.txid == "t" and tx.timestamp is None
     assert tx.outputs[0].address == "Z"
+    assert http.urls[0].endswith("/btc/transaction")
+    assert http.bodies[0] == {"txId": "t"}
+    assert http.headers[0] == {"X-Explorer-Auth-Key": "k"}
 
 
-def test_blockchain_com_rejects_bad_shapes() -> None:
-    source = BlockchainComSource("https://blockchain.info", FakeHttp([["not", "a", "dict"]]), None)  # type: ignore[arg-type]
-    with pytest.raises(DataSourceError, match="rawaddr"):
+def test_blockchain_com_gateway_rejects_bad_shapes() -> None:
+    # A first-page error body (no transactions array) is a hard failure, not empty success.
+    err = {"error": {"code": "BAD_REQUEST", "message": "bad address"}}
+    source = BlockchainComSource("https://api.blockchain.info/explorer-gateway-kt", FakeHttp([err]))  # type: ignore[arg-type]
+    with pytest.raises(DataSourceError, match="address-transactions"):
         source.address_transactions("A")
+    bad_tx = BlockchainComSource(
+        "https://api.blockchain.info/explorer-gateway-kt", FakeHttp([{"nope": 1}])
+    )  # type: ignore[arg-type]
+    with pytest.raises(DataSourceError, match="transaction"):
+        bad_tx.transaction("t")
 
 
 def test_blockstream_parses_esplora_shapes() -> None:
@@ -884,6 +959,37 @@ def test_integration_real_bitcoin_shallow() -> None:
     assert _wallets_of(result), "no wallet parsed from a real Blockchain.com/Blockstream response"
     assert all(f.output_type == "probabilistic" for f in result.findings)
     assert result.artifacts == []
+
+
+@pytest.mark.integration
+def test_integration_real_blockchain_com_fallback_keyed() -> None:
+    """Exercise the AUTHENTICATED Blockchain.com fallback: a real keyed gateway call.
+
+    Forces the fallback path by giving :class:`FallbackBitcoinSource` a primary that
+    always fails, so the real ``explorer-gateway-kt`` backend resolves the hop with
+    the ``X-Explorer-Auth-Key`` header — proving the keyed POST+paginated path parses
+    a live response (txid, amount, inputs, outputs), not a mock.
+    """
+    address = os.environ.get("CRYPTO_IT_BTC_ADDRESS")
+    key = os.environ.get("BLOCKCHAIN_COM_API_KEY")
+    if not (address and key):
+        pytest.skip("set CRYPTO_IT_BTC_ADDRESS and BLOCKCHAIN_COM_API_KEY (public values) to run")
+    config = CryptoTraceConfig()
+    http = JsonHttpClient(config.timeout_seconds, RateLimiter(config.min_query_interval_seconds))
+    blockchain_com = BlockchainComSource(
+        config.bitcoin_fallback_url, http, key, max_pages=config.bitcoin_fallback_max_pages
+    )
+    source = FallbackBitcoinSource(_BoomSource(DataSourceError("primary down")), blockchain_com)
+    try:
+        txs = source.address_transactions(address)
+    except (urllib.error.URLError, OSError, DataSourceError) as exc:
+        pytest.skip(f"blockchain.com gateway unreachable: {exc}")
+    assert txs, "no transaction parsed from a real authenticated Blockchain.com response"
+    assert source.fallback_events, "the fallback path was not exercised"
+    tx = txs[0]
+    assert tx.txid, "real txid parsed"
+    assert tx.inputs or tx.outputs, "real inputs/outputs parsed"
+    assert any(leg.amount > 0 for leg in (*tx.inputs, *tx.outputs)), "a real amount parsed"
 
 
 @pytest.mark.integration

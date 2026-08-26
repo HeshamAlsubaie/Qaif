@@ -9,9 +9,10 @@ detail an investigator may need). Every switch is captured in
 
 Priority follows what makes a successful verified call, not what carries a key:
 the keyless Blockstream Esplora API is verified working and is primary; the
-Blockchain.com Data API path as wired 404s on a live call and is the fallback (its
-key is retained for that slot, unused until the endpoint path is fixed). See
-docs/ENVIRONMENT.md §14.
+authenticated Blockchain.com Explorer Gateway is the fallback. The gateway's
+rate limits are not numerically documented, so it cannot be trusted to tolerate
+multi-hop volume the way Blockstream is verified to — hence fallback, not primary.
+See docs/ENVIRONMENT.md §14.
 """
 
 from __future__ import annotations
@@ -39,55 +40,102 @@ def _from_unix(value: Any) -> Any:  # noqa: ANN401 (block time may be absent)
     return datetime.fromtimestamp(int(value), tz=UTC)
 
 
-class BlockchainComSource:
-    """Fallback Bitcoin backend — the Blockchain.com Data API (blockchain.info).
+_GATEWAY_PAGE_LIMIT = 50  # the gateway's documented maximum page size (limit)
 
-    ``rawaddr`` returns an address's transactions; ``rawtx`` returns one tx. The
-    API key (if configured, R7) raises the rate limit but is not required. This
-    backend is the *fallback*: its Data API path as wired returns 404 on a live
-    call (see docs/ENVIRONMENT.md §14), so it must not gate a trace.
+
+class BlockchainComSource:
+    """Fallback Bitcoin backend — the authenticated Blockchain.com Explorer Gateway.
+
+    Talks to ``…/explorer-gateway-kt`` (Haskoin-backed). Both endpoints are ``POST``
+    with a JSON body — the gateway models a *read* as POST-as-query (it never
+    mutates remote state):
+
+    * ``POST /btc/address/transactions`` — body ``{address, limit, offset}``,
+      returning ``{transactions: [...], limit, offset}``. It is **offset-paginated**
+      (``offset`` 0, 50, 100 …), not page-numbered; an ``offset`` past the last page
+      returns an ``{"error": …}`` body rather than an empty list, so pagination stops
+      when a page returns fewer than ``limit`` rows (the natural last page).
+    * ``POST /btc/transaction`` — body ``{txId}``, returning one
+      ``HaskoinTransactionResponse``.
+
+    The API key is sent in the ``X-Explorer-Auth-Key`` **header** (env-sourced, R7 —
+    never a query parameter, never hardcoded). ``max_pages`` bounds pagination so a
+    high-volume address (the Satoshi genesis address has 65k+ txs = 1300+ pages)
+    cannot trigger a self-inflicted DoS; the engine's ``breadth_cap`` trims expansion
+    regardless, so a bounded fetch loses no reachable counterparty in practice.
+
+    Field mapping is verified against live responses (docs/ENVIRONMENT.md §14):
+    ``txId`` → txid, ``time`` (unix, nullable) → timestamp, ``inputs[].{address,
+    value}`` and ``outputs[].{address, value}`` → legs, ``value`` in satoshis.
     """
 
     chain = "bitcoin"
 
-    def __init__(self, base_url: str, http: JsonHttpClient, api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        http: JsonHttpClient,
+        api_key: str | None = None,
+        max_pages: int = 10,
+    ) -> None:
         self._base = base_url.rstrip("/")
         self._http = http
         self._api_key = api_key
+        self._max_pages = max(1, max_pages)
 
-    def _suffix(self) -> str:
-        key = f"&api_code={self._api_key}" if self._api_key else ""
-        return f"?format=json{key}"
+    def _headers(self) -> dict[str, str]:
+        return {"X-Explorer-Auth-Key": self._api_key} if self._api_key else {}
 
     def address_transactions(self, address: str) -> list[NormalizedTx]:
-        payload = self._http.get_json(f"{self._base}/rawaddr/{address}{self._suffix()}")
-        if not isinstance(payload, dict):
-            raise DataSourceError(f"unexpected rawaddr shape for {address}")
-        raw_txs = payload.get("txs", [])
-        return [self._parse(tx) for tx in raw_txs if isinstance(tx, dict)]
+        """Fetch an address's transactions, following offset pages up to ``max_pages``.
+
+        Stops at the first short page (fewer than ``limit`` rows) — the natural end.
+        A missing ``transactions`` array is treated as end-of-pages *after* the first
+        page (the gateway signals "past the end" with an error body) but as a hard
+        :class:`DataSourceError` on the first page, so a genuine failure to read the
+        seed is never mistaken for an address with no history.
+        """
+        collected: list[NormalizedTx] = []
+        for page in range(self._max_pages):
+            offset = page * _GATEWAY_PAGE_LIMIT
+            payload = self._http.post_json(
+                f"{self._base}/btc/address/transactions",
+                {"address": address, "limit": _GATEWAY_PAGE_LIMIT, "offset": offset},
+                self._headers(),
+            )
+            rows = payload.get("transactions") if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                if page == 0:
+                    raise DataSourceError(
+                        f"unexpected address-transactions shape for {address}: {payload!r}"
+                    )
+                break  # past the last page — the gateway returned an error/empty body
+            collected.extend(self._parse(tx) for tx in rows if isinstance(tx, dict))
+            if len(rows) < _GATEWAY_PAGE_LIMIT:
+                break  # a short page is the last page
+        return collected
 
     def transaction(self, txid: str) -> NormalizedTx:
-        payload = self._http.get_json(f"{self._base}/rawtx/{txid}{self._suffix()}")
-        if not isinstance(payload, dict):
-            raise DataSourceError(f"unexpected rawtx shape for {txid}")
+        payload = self._http.post_json(
+            f"{self._base}/btc/transaction", {"txId": txid}, self._headers()
+        )
+        if not isinstance(payload, dict) or "txId" not in payload:
+            raise DataSourceError(f"unexpected transaction shape for {txid}: {payload!r}")
         return self._parse(payload)
 
     def _parse(self, tx: dict[str, Any]) -> NormalizedTx:
         inputs = tuple(
-            TxIO(
-                address=(prev := inp.get("prev_out") or {}).get("addr"),
-                amount=_sats_to_btc(prev.get("value", 0)),
-            )
+            TxIO(address=inp.get("address"), amount=_sats_to_btc(inp.get("value") or 0))
             for inp in tx.get("inputs", [])
             if isinstance(inp, dict)
         )
         outputs = tuple(
-            TxIO(address=out.get("addr"), amount=_sats_to_btc(out.get("value", 0)))
-            for out in tx.get("out", [])
+            TxIO(address=out.get("address"), amount=_sats_to_btc(out.get("value") or 0))
+            for out in tx.get("outputs", [])
             if isinstance(out, dict)
         )
         return NormalizedTx(
-            txid=str(tx.get("hash", "")),
+            txid=str(tx.get("txId", "")),
             timestamp=_from_unix(tx.get("time")),
             inputs=inputs,
             outputs=outputs,

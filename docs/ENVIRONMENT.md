@@ -568,6 +568,71 @@ an external API's real, current behaviour is established by a live call, and the
 recorded reason for a design choice is the behaviour actually observed — not the
 behaviour assumed when the choice was proposed.
 
+### Blockchain.com fallback rewired to the authenticated Explorer Gateway (Prompt 3.2 follow-up)
+
+**Decision (2026-08-26).** The Blockchain.com fallback backend was rewired from the
+old public `blockchain.info` GET endpoints (`rawaddr`/`rawtx`) to the **authenticated
+Explorer Gateway**. Blockstream remains primary; only the fallback changed.
+
+- **Base URL:** `https://api.blockchain.info/explorer-gateway-kt` (the `servers`
+  entry in `docs/vendor/blockchain-openapi.json`, the key's OpenAPI spec).
+- **Auth:** the API key is sent in the **`X-Explorer-Auth-Key` HTTP header**, sourced
+  from `BLOCKCHAIN_COM_API_KEY` in the environment (R7 — never a query parameter,
+  never `X-API-KEY`, never hardcoded). A keyless call is allowed but gets default
+  rate limits.
+- **Transport:** both endpoints are **`POST` with a JSON body** — the gateway models
+  a *read* as POST-as-query. `JsonHttpClient` gained a `post_json` for this; it still
+  never mutates remote state.
+- **Address transactions:** `POST /btc/address/transactions`, body
+  `{"address", "limit", "offset"}`, response `{"transactions": [...], "limit",
+  "offset"}`. **Offset-paginated** (`offset` 0, 50, 100 …, max `limit` 50), bounded by
+  `bitcoin_fallback_max_pages` (default 10) so a high-volume address cannot trigger a
+  self-inflicted DoS.
+- **Single transaction by hash:** `POST /btc/transaction`, body `{"txId"}`, response
+  a single `HaskoinTransactionResponse`.
+- **Field mapping (verified against live responses, not the schema alone):** `txId` →
+  txid, `time` (unix, nullable) → timestamp, `inputs[].{address, value}` and
+  `outputs[].{address, value}` → legs, `value` in **satoshis**.
+
+**Two docs-vs-reality corrections, established by live keyed calls (not assumed).**
+The endpoint usage as first stated did **not** match the live API; recorded so the
+next person does not rebuild the wrong wiring:
+
+1. **`POST /btc/address` returns balance, not transactions.** A live keyed call to
+   `/btc/address` with body `{"network":"BTC","address":…,"page":0}` returns HTTP 200
+   with an *address-balance* object (`confirmed`, `unconfirmed`, `utxo`, `txCount`,
+   `received`) and **no transactions array** — the `network`/`page` fields are ignored.
+   The transactions live at the **separate** path `POST /btc/address/transactions`.
+   Wiring the fallback to `/btc/address` would have fetched a balance and parsed
+   **zero transactions** — a silently non-functional fallback. The spec
+   (`getBtcAddress` = "Address balance") agrees with the live call.
+2. **Pagination is `offset`/`limit`, not `page`.** The transactions endpoint pages by
+   `offset` (0, 50, 100 …); there is no `page` parameter. An `offset` past the last
+   page returns an `{"error": …}` body (a wrapped "Haskoin … returned 404"), **not**
+   an empty list — so pagination stops at the first short page (fewer than `limit`
+   rows) and treats a missing `transactions` array as end-of-pages (but as a hard
+   failure on the *first* page, so a genuine unreadable seed is never swallowed).
+
+**Verified live (2026-08-26).** Forcing the fallback path (primary made to fail) so
+the real keyed gateway resolves the hop, a call for the public Satoshi genesis address
+(`1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa`, a documented reference, not case data) parsed
+**500 real transactions** (10 offset pages × 50) into `Wallet`/`Transaction` legs
+carrying real txids as `evidence_id` — sample txid
+`431ca4bdf378ce4d00debb5be4cc3e59135434c4a88f766e8485de0c41e764e2`, input
+`bc1qzha0yankhyttrqvycggkthh4zcz993e2eljeqq` for `0.00036576` BTC — with
+`fallback_events` recording that the fallback served the hop. The `POST /btc/transaction`
+single-tx path parsed the same txid live (1 input, 3 outputs). Test:
+`test_integration_real_blockchain_com_fallback_keyed` (`@pytest.mark.integration`,
+makes a real keyed call); the Blockstream-primary test
+(`test_integration_real_bitcoin_shallow`) is retained.
+
+**Why it stays fallback, not primary.** The gateway's **rate limits are not
+numerically documented** — the spec's only mention is that keyless requests "fall back
+to the default rate limits," with no numbers anywhere (no `x-` extension, nothing in
+`info.description`). A source whose throughput ceiling is unknown cannot be trusted to
+gate a multi-hop trace, whereas Blockstream is verified to tolerate that volume. So
+Blockstream stays primary and the authenticated Blockchain.com gateway backs it up.
+
 ## 15. Forward §5 review — entity types for Phase 3 (done before Phase 3)
 
 Entity-type drift has forced two mid-build §5 changes (`URL` at 2.1, `VictimOrg`

@@ -1,9 +1,14 @@
 """A read-only JSON HTTP client for public block explorers.
 
-The whole surface is one method, :meth:`JsonHttpClient.get_json` — there is no
-POST/PUT/upload path, matching the darkweb egress's read-only shape. It is
-rate-limited (every real call passes through the injected
-:class:`~modules.analysis.crypto.cache.RateLimiter`) and backs off on HTTP 429,
+Two methods, :meth:`JsonHttpClient.get_json` and :meth:`JsonHttpClient.post_json`.
+The POST path exists solely because some explorer gateways (e.g. Blockchain.com's
+authenticated ``explorer-gateway-kt``) model a *read* as ``POST`` with a JSON body
+— it never mutates remote state, uploads evidence, or writes anything; it is a
+query that happens to carry its parameters in a body rather than a query string.
+No PUT/DELETE/upload path exists, matching the darkweb egress's read-only shape.
+
+Both are rate-limited (every real call passes through the injected
+:class:`~modules.analysis.crypto.cache.RateLimiter`) and back off on HTTP 429,
 retrying up to ``max_retries`` times before surfacing a
 :class:`~modules.analysis.crypto.errors.RateLimitedError`.
 
@@ -25,7 +30,7 @@ _HEADERS = {"Accept": "application/json", "User-Agent": "qaif-crypto/1.0"}
 
 
 class JsonHttpClient:
-    """Rate-limited, read-only JSON GET with HTTP 429 back-off."""
+    """Rate-limited, read-only JSON client (GET, and POST-as-query) with 429 back-off."""
 
     def __init__(
         self,
@@ -48,10 +53,42 @@ class JsonHttpClient:
         and :class:`DataSourceError` for any other network or parse failure — a hop
         that could not be read is never returned as an empty success.
         """
+        return self._request("GET", url, None, None)
+
+    def post_json(
+        self,
+        url: str,
+        body: dict[str, Any],
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:  # noqa: ANN401 (gateway JSON shape is backend-specific)
+        """POST *body* as JSON to *url* and parse the JSON reply, throttled with 429 back-off.
+
+        This is a read query carried in a body (see the module docstring), not a
+        state change. *extra_headers* carries per-call headers such as an
+        ``X-Explorer-Auth-Key`` API key (env-sourced, never hardcoded — R7). Raises
+        the same errors as :meth:`get_json`.
+        """
+        data = json.dumps(body).encode("utf-8")
+        headers = {**_HEADERS, "Content-Type": "application/json", **(extra_headers or {})}
+        return self._request("POST", url, data, headers)
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        data: bytes | None,
+        headers: dict[str, str] | None,
+    ) -> Any:  # noqa: ANN401 (explorer JSON shape is backend-specific)
+        """Shared throttled request loop for :meth:`get_json` and :meth:`post_json`."""
         attempt = 0
         while True:
             self._limiter.acquire()
-            request = urllib.request.Request(url, method="GET", headers=dict(_HEADERS))  # noqa: S310 (https explorer URL, read-only GET)
+            request = urllib.request.Request(  # noqa: S310 (https explorer URL, read-only query)
+                url,
+                data=data,
+                method=method,
+                headers=headers if headers is not None else dict(_HEADERS),
+            )
             try:
                 with self._opener.open(request, timeout=self._timeout) as response:
                     return json.loads(response.read().decode("utf-8"))
