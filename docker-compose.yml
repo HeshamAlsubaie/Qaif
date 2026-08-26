@@ -178,9 +178,80 @@ services:
         reservations:
           memory: 128M
 
+  # --- Threat intelligence source for modules.ingestion.cti (FULL profile) ------
+  # MISP is the primary CTI source. misp-core publishes BOTH linux/arm64 and
+  # linux/amd64 (verified via `docker buildx imagetools inspect` 2026-08-26; index
+  # digest sha256:0eaa4e42…627e86), so the M4 dev host runs arm64-native.
+  # NOTE: this stack is optional and was NOT booted/verified in the session that
+  # added it — MISP needs several minutes to initialize and an extracted API key.
+  # The misp-core image is pinned; pin misp-db/misp-modules digests before relying
+  # on it in production. MISP_KEY etc. come from .env (R7).
+  misp-db:
+    image: mariadb:10.11
+    profiles: ["full"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MYSQL_DATABASE: misp
+      MYSQL_USER: misp
+      MYSQL_PASSWORD: ${MISP_DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MISP_DB_PASSWORD}
+    volumes:
+      - misp-db:/var/lib/mysql
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  misp-modules:
+    image: ghcr.io/misp/misp-docker/misp-modules:latest
+    profiles: ["full"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  misp-core:
+    image: ghcr.io/misp/misp-docker/misp-core:latest@sha256:0eaa4e423d5cd965b7b76aa5665e81d5c05a35bc46a4ffec2ca52e0cfe627e86
+    profiles: ["full"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BASE_URL: ${MISP_BASE_URL}
+      ADMIN_EMAIL: ${MISP_ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${MISP_ADMIN_PASSWORD}
+      ADMIN_KEY: ${MISP_ADMIN_KEY}
+      MYSQL_HOST: misp-db
+      MYSQL_DATABASE: misp
+      MYSQL_USER: misp
+      MYSQL_PASSWORD: ${MISP_DB_PASSWORD}
+      REDIS_FQDN: redis
+    ports:
+      - "127.0.0.1:8443:443"
+    depends_on:
+      misp-db:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    volumes:
+      - misp-config:/var/www/MISP/app/Config
+      - misp-files:/var/www/MISP/app/files
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+
 volumes:
   pgdata:
   redis-data:
   minio-data:
   neo4j-data:
   neo4j-logs:
+  misp-db:
+  misp-config:
+  misp-files:

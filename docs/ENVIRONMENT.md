@@ -95,6 +95,7 @@ amd64 Windows target each pull their native image from the same pinned digest.
 | python (api/worker placeholder) | `3.12-slim-bookworm` | 3.12.14 | `sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134` |
 | zeek (ingestion.network tool) | `7.0.10` | 7.0.10 | `sha256:7536d65893e2da883523f930abcab4e4ba7f9f1c3d9a9dce4c8345078c1388dd` |
 | suricata — `jasonish/suricata` (ingestion.network tool) | `7.0` | 7.0.x (7.0.17 observed) | `sha256:512d16c29c2b7749be672eb2c21ca4b287c6d03f0a36c804241b7aad0be06972` |
+| misp-core — `ghcr.io/misp/misp-docker/misp-core` (ingestion.cti source, full profile) | `latest` | — | `sha256:0eaa4e423d5cd965b7b76aa5665e81d5c05a35bc46a4ffec2ca52e0cfe627e86` |
 
 Verified arm64 + amd64 via `docker manifest inspect` / `docker buildx imagetools
 inspect` on 2026-08-22 (Zeek/Suricata added 2026-08-23).
@@ -322,3 +323,27 @@ the network integration test asserts the emitted `FileHash` equals
 PCAP. It must **never** assert against a fixture written from the same assumption
 as the parser: that only confirms the code agrees with itself, and would have
 happily passed while every real SHA-256 went missing.
+
+### CTI source clients are UNVERIFIED against a live server
+
+**Finding.** `modules/ingestion/cti` was built and tested entirely against
+**mocked** sources returning fixture STIX 2.1 bundles. The real client call
+shapes have **never been exercised against a live server**:
+
+- `MispSource.query` calls PyMISP `misp.search(controller="attributes",
+  value=..., return_format="stix2", pythonify=False)` and assumes the return is a
+  STIX 2.1 bundle dict.
+- `OpenCtiSource.query` calls pycti `stix_cyber_observable.read(...)` then
+  `stix2.export_entity(...)` and assumes a bundle dict comes back.
+
+Both are marked `# pragma: no cover`. The mocked path proves the *mapping and the
+INGEST/ENRICHMENT boundary* are correct; it proves **nothing** about whether these
+library calls return what the code expects. PyMISP's `return_format`/`pythonify`
+behaviour and pycti's export shape are exactly the kind of default that can differ
+from the docs (see the Zeek finding above).
+
+**Rule.** The real-MISP integration test (`test_integration_real_misp`, behind the
+`integration` marker) must be run against a live MISP — and OpenCTI against a live
+OpenCTI — and the returned bundles asserted, **before Prompt 6.5's rule-to-test
+mapping is considered complete**. Until then, treat the live CTI path as
+unverified: the fusion logic is trustworthy, the transport to real sources is not.

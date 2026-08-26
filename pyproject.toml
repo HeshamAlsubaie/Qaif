@@ -23,6 +23,7 @@ dependencies = [
     "pycryptodome>=3.20",  # Keccak-256 for EIP-55; stdlib sha3 is NIST SHA3, not Keccak
     "idna>=3.7",  # IDNA2008/UTS-46 domain encoding; stdlib idna codec is IDNA2003
     "psycopg[binary]>=3.2",  # PostgreSQL driver for SQLAlchemy 2 / Alembic (psycopg3)
+    "pyyaml>=6.0",  # Sigma-rule parsing (modules.ingestion.cti)
 ]
 
 [project.optional-dependencies]
@@ -40,11 +41,19 @@ dev = [
 yara = [
     "yara-python>=4.3",
 ]
+# Optional CTI source clients (modules.ingestion.cti). Imported lazily and injected
+# in tests, so they are not required to run the suite; install where a live MISP or
+# OpenCTI is queried.
+cti = [
+    "pymisp>=2.4",
+    "pycti>=6.0",
+]
 
 # Modules are discovered via this entry-point group (core.contracts.registry).
 [project.entry-points."qaif.modules"]
 "ingestion.ioc" = "modules.ingestion.ioc:build_module"
 "ingestion.network" = "modules.ingestion.network:build_module"
+"ingestion.cti" = "modules.ingestion.cti:build_module"
 
 # §8 defines a multi-package repo (core/, modules/, correlation/, agent/, api/)
 # under the `qaif` distribution rather than a single nested qaif/ package dir.
@@ -62,6 +71,7 @@ packages = [
     "modules.ingestion",
     "modules.ingestion.ioc",
     "modules.ingestion.network",
+    "modules.ingestion.cti",
     "modules.analysis",
     "correlation",
     "agent",
@@ -134,6 +144,11 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 # Celery ships no type stubs / py.typed; used only for the network module's task.
 module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# PyYAML (Sigma parsing) and the optional CTI clients ship no stubs / may be absent.
+module = ["yaml", "pymisp", "pycti"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------------------
