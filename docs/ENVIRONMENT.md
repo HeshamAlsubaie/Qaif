@@ -633,6 +633,58 @@ to the default rate limits," with no numbers anywhere (no `x-` extension, nothin
 gate a multi-hop trace, whereas Blockstream is verified to tolerate that volume. So
 Blockstream stays primary and the authenticated Blockchain.com gateway backs it up.
 
+### Etherscan free tier: 1,000-record cap + mandatory pagination (Prompt 3.1 follow-up)
+
+**Finding (2026-07-01 API change).** The Etherscan free tier **dropped its per-request
+record cap from 10,000 to 1,000** and requires `page`/`offset` pagination to read
+beyond it. A single unpaginated `account` request (`txlist`, `txlistinternal`,
+`tokentx`) now returns **at most 1,000 records with HTTP 200 and no error** — so a busy
+address's history is **silently truncated**. That is missing evidence with no signal:
+exactly the forensic defect this platform exists to prevent. It is worse with
+Etherscan's default `sort=desc`, which keeps only the **newest** 1,000 — the wrong
+slice for a backward (source-of-funds) trace, which needs the oldest.
+
+**The defect as it existed.** `EtherscanSource.address_transactions` made **one**
+`txlist` request with no `page`/`offset` and returned whatever came back. It did not
+call `txlistinternal` or `tokentx` at all, and it had no notion of the record cap. A
+trace of any address with >1,000 external transactions silently lost the remainder —
+and, because the loss happened inside the data source, the engine's breadth-cap
+truncation marker never fired for it, so the trace *reported as complete* was not.
+
+**The fix.**
+- **Pagination.** Each of `txlist`, `txlistinternal`, `tokentx` is paged with
+  `page`/`offset` (`offset` = the 1,000 page size), `sort=asc`, following pages until a
+  short page (fewer than 1,000 rows) ends the set.
+- **Explicit truncation marker (never a silent stop).** Pagination is bounded by
+  `evm_max_pages_per_address` (default 10 → 10,000 records/action). Reaching the cap
+  with a still-full final page records an `EtherscanTruncation(address, action,
+  records_retrieved, page_cap)`, which the module surfaces as a probabilistic finding —
+  same discipline as the engine's breadth truncation and the mixer/IOC suppression
+  logs. The investigator sees that the address's history was capped and that
+  transactions beyond it were not retrieved. A truncated trace is never reported as
+  complete.
+- **ERC-20 asset labelling (no value conflation).** `txlist`/`txlistinternal` move
+  native ETH (value in wei → whole ETH). `tokentx` moves a **token**, so its
+  `NormalizedTx` carries `asset`/`asset_contract`/`asset_decimals` and the amount is
+  scaled by the token's decimals — a token flow is never read as an ETH flow of the same
+  magnitude (5000 USDC ≠ 5000 ETH). The Transaction entity records the asset.
+- **≤ 5 calls/second.** The Etherscan free tier rate-limits at 5/s. The EVM path's
+  rate-limiter interval is floored at 1/5 s (`_ETHERSCAN_MIN_INTERVAL_SECONDS`) even if
+  the global `min_query_interval_seconds` is configured faster, while a stricter global
+  interval is still honoured.
+
+**Verified live (2026-08-26).** A depth-0 fetch of the public Ethereum Foundation
+address (`0xde0B295669a9FD93d5F28D9Ec85E40f4cB697BAE`, a documented reference, not case
+data) with `page_size=1000, max_pages=2` retrieved **4,813 transactions** across the
+three actions (txlist 2,000 + internal 813 + token 2,000) — decisively **more than one
+1,000-record page**, proving pagination works. Two `EtherscanTruncation` markers were
+recorded (`txlist` and `tokentx`, each capped at 2,000 over 2 pages); `txlistinternal`
+(813 rows) ended naturally with no false marker. A sample token transfer parsed as
+`asset=FUCK, decimals=4, amount=69.69` — correctly a token quantity, not a 10¹⁸-scaled
+ETH figure. Test: `test_integration_real_evm_pagination_busy_address`
+(`@pytest.mark.integration`, real keyed call), asserting `retrieved > 1000 OR a
+truncation marker` — so the bug cannot pass untested against a small address.
+
 ## 15. Forward §5 review — entity types for Phase 3 (done before Phase 3)
 
 Entity-type drift has forced two mid-build §5 changes (`URL` at 2.1, `VictimOrg`

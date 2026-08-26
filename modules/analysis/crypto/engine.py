@@ -69,7 +69,12 @@ class TraceEdge:
 
 @dataclass(frozen=True)
 class TraceTx:
-    """A transaction that produced at least one edge, kept once per txid."""
+    """A transaction that produced at least one edge, kept once per txid.
+
+    ``asset`` (with ``asset_contract``/``asset_decimals``) is carried from the
+    :class:`~modules.analysis.crypto.datasource.NormalizedTx` so the amount's unit is
+    never ambiguous — ``None`` means the chain's native coin, a symbol means a token.
+    """
 
     txid: str
     total_amount: Decimal
@@ -78,6 +83,9 @@ class TraceTx:
     output_addresses: tuple[str, ...]
     chain: str
     hop: int
+    asset: str | None = None
+    asset_contract: str | None = None
+    asset_decimals: int | None = None
 
 
 @dataclass(frozen=True)
@@ -293,6 +301,9 @@ class TraversalEngine:
             output_addresses=tuple(leg.address for leg in tx.outputs if leg.address is not None),
             chain=tx.chain,
             hop=hop,
+            asset=tx.asset,
+            asset_contract=tx.asset_contract,
+            asset_decimals=tx.asset_decimals,
         )
 
     def _report(self, address: str, hop: int, max_depth: int) -> None:

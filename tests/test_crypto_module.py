@@ -56,6 +56,7 @@ from modules.analysis.crypto import (
     DataSourceError,
     Direction,
     EtherscanSource,
+    EtherscanTruncation,
     FallbackBitcoinSource,
     NormalizedTx,
     RateLimitedError,
@@ -794,27 +795,84 @@ def test_blockstream_single_tx_and_bad_shape() -> None:
         bad.address_transactions("A")
 
 
-def test_etherscan_parses_txlist_and_proxy() -> None:
-    txlist = {
-        "status": "1",
-        "result": [
+def _evm_txrow(
+    h: str, frm: str, to: str, value_wei: str = "1000000000000000000", ts: str = "1709294400"
+) -> dict[str, Any]:
+    return {"hash": h, "timeStamp": ts, "from": frm, "to": to, "value": value_wei}
+
+
+def _evm_page(rows: list[Any]) -> dict[str, Any]:
+    return {"status": "1", "result": rows}
+
+
+_EVM_EMPTY = {"status": "0", "result": []}  # an empty page ends an action's pagination
+
+
+def test_etherscan_parses_external_internal_and_token() -> None:
+    # address_transactions fetches three account actions in order: txlist, txlistinternal,
+    # tokentx. Native ETH transfers carry no asset; the ERC-20 transfer carries its asset.
+    txlist = _evm_page([_evm_txrow("0xabc", _EVM_SEED, _EVM_CP)])
+    internal = _evm_page([_evm_txrow("0xint", _EVM_SEED, _EVM_CP, value_wei="500000000000000000")])
+    token = _evm_page(
+        [
             {
-                "hash": "0xabc",
+                "hash": "0xtok",
                 "timeStamp": "1709294400",
                 "from": _EVM_SEED,
                 "to": _EVM_CP,
-                "value": "1000000000000000000",  # 1 ETH in wei
+                "value": "5000000",  # 5 USDC at 6 decimals
+                "tokenSymbol": "USDC",
+                "tokenDecimal": "6",
+                "contractAddress": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
             }
-        ],
-    }
-    http = FakeHttp([txlist])
+        ]
+    )
+    http = FakeHttp([txlist, internal, token])
     source = EtherscanSource("https://api.etherscan.io/v2/api", http, "k", chainid=1)  # type: ignore[arg-type]
     txs = source.address_transactions(_EVM_SEED)
-    assert txs[0].txid == "0xabc"
-    assert txs[0].inputs[0].address == _EVM_SEED
-    assert txs[0].outputs[0].amount == Decimal("1")
-    # V2 contract: the request carries an explicit chainid (V1 is deprecated).
-    assert "chainid=1" in http.urls[0] and "/v2/api" in http.urls[0]
+    assert [t.txid for t in txs] == ["0xabc", "0xint", "0xtok"]
+    external, internal_tx, tok = txs
+    # native ETH legs: asset unlabelled, amount in whole ETH
+    assert external.asset is None and external.outputs[0].amount == Decimal("1")
+    assert internal_tx.asset is None and internal_tx.outputs[0].amount == Decimal("0.5")
+    # token leg: labelled asset, amount scaled by tokenDecimal — never read as 5,000,000 ETH
+    assert tok.asset == "USDC" and tok.asset_decimals == 6
+    assert tok.outputs[0].amount == Decimal("5")
+    assert tok.asset_contract == "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+    # every account call is V2 (chainid) and paginated (page/offset).
+    assert [("action=txlist" in u) for u in http.urls][0]
+    assert "action=txlistinternal" in http.urls[1] and "action=tokentx" in http.urls[2]
+    assert all("chainid=1" in u and "/v2/api" in u for u in http.urls)
+    assert "page=1" in http.urls[0] and "offset=1000" in http.urls[0]
+
+
+def test_etherscan_paginates_until_short_page() -> None:
+    # page_size=2: txlist page 1 is full (2 rows) so page 2 is fetched; page 2 is short
+    # (1 row) so pagination ends. No records are silently dropped, and no truncation.
+    page1 = _evm_page(
+        [_evm_txrow("0x1", _EVM_SEED, _EVM_CP), _evm_txrow("0x2", _EVM_SEED, _EVM_CP)]
+    )
+    page2 = _evm_page([_evm_txrow("0x3", _EVM_SEED, _EVM_CP)])
+    http = FakeHttp([page1, page2, _EVM_EMPTY, _EVM_EMPTY])
+    source = EtherscanSource("u", http, None, page_size=2)  # type: ignore[arg-type]
+    txs = source.address_transactions(_EVM_SEED)
+    assert [t.txid for t in txs] == ["0x1", "0x2", "0x3"]  # both pages retrieved
+    assert "page=1" in http.urls[0] and "page=2" in http.urls[1]
+    assert source.truncation_events == []  # a short page is the natural end, not a cap
+
+
+def test_etherscan_records_truncation_at_the_page_cap() -> None:
+    # page_size=2, max_pages=2: both txlist pages are full, so the cap is hit with more
+    # possibly unretrieved -> a truncation event is recorded (never a silent stop).
+    full = _evm_page([_evm_txrow("0x1", _EVM_SEED, _EVM_CP), _evm_txrow("0x2", _EVM_SEED, _EVM_CP)])
+    http = FakeHttp([full, full, _EVM_EMPTY, _EVM_EMPTY])
+    source = EtherscanSource("u", http, None, max_pages=2, page_size=2)  # type: ignore[arg-type]
+    txs = source.address_transactions(_EVM_SEED)
+    assert len([t for t in txs if t.asset is None]) == 4  # 2 pages x 2 rows were retrieved
+    assert len(source.truncation_events) == 1
+    event = source.truncation_events[0]
+    assert event.address == _EVM_SEED and event.action == "txlist"
+    assert event.records_retrieved == 4 and event.page_cap == 2
 
 
 def test_etherscan_proxy_transaction() -> None:
@@ -831,8 +889,9 @@ def test_etherscan_proxy_transaction() -> None:
 def test_etherscan_rate_limit_and_empty_and_error() -> None:
     throttled = EtherscanSource("u", FakeHttp([{"result": "Max rate limit reached"}]), None)  # type: ignore[arg-type]
     with pytest.raises(RateLimitedError):
-        throttled.address_transactions("x")
-    empty = EtherscanSource("u", FakeHttp([{"result": "No transactions found"}]), None)  # type: ignore[arg-type]
+        throttled.address_transactions("x")  # fails on the first (txlist) page
+    # all three actions empty -> an address with no history, not an error
+    empty = EtherscanSource("u", FakeHttp([{"result": "No transactions found"}] * 3), None)  # type: ignore[arg-type]
     assert empty.address_transactions("x") == []
     errored = EtherscanSource("u", FakeHttp([{"result": "Invalid address format"}]), None)  # type: ignore[arg-type]
     with pytest.raises(DataSourceError, match="etherscan error"):
@@ -843,6 +902,30 @@ def test_etherscan_rate_limit_and_empty_and_error() -> None:
     no_tx = EtherscanSource("u", FakeHttp([{"result": None}]), None)  # type: ignore[arg-type]
     with pytest.raises(DataSourceError, match="not found"):
         no_tx.transaction("x")
+
+
+def test_module_surfaces_etherscan_truncation_as_a_finding(tmp_path: Path) -> None:
+    module = CryptoTraceModule(CryptoTraceConfig())
+    evidence = _evidence(tmp_path, "x")
+
+    class _Inner:
+        truncation_events = [EtherscanTruncation("0xseed", "txlist", 20000, 10)]
+
+    findings = module._truncation_findings(_Inner(), evidence, datetime.now(UTC))
+    assert len(findings) == 1
+    finding = findings[0]
+    assert "0xseed" in finding.summary and "txlist" in finding.summary
+    assert "NOT retrieved" in finding.summary and "INCOMPLETE" in finding.summary
+    assert finding.output_type == "probabilistic"
+
+
+def test_evm_rate_interval_enforces_five_calls_per_second() -> None:
+    # A global interval faster than 5/s is floored to 0.2s on the Etherscan path;
+    # a stricter (slower) global interval is respected.
+    fast = CryptoTraceModule(CryptoTraceConfig(min_query_interval_seconds=0.01))
+    assert fast._evm_rate_interval() >= 0.2  # <= 5 calls/second
+    slow = CryptoTraceModule(CryptoTraceConfig(min_query_interval_seconds=0.5))
+    assert slow._evm_rate_interval() == 0.5
 
 
 # --- conformance, gating, factory ------------------------------------------
@@ -1000,7 +1083,10 @@ def test_integration_real_evm_shallow() -> None:
         pytest.skip("set CRYPTO_IT_ETH_ADDRESS and ETHERSCAN_API_KEY (public values) to run this")
     module = CryptoTraceModule(
         CryptoTraceConfig.from_env().__class__(
-            default_depth=1, absolute_max_depth=1, etherscan_api_key=key
+            default_depth=1,
+            absolute_max_depth=1,
+            etherscan_api_key=key,
+            evm_max_pages_per_address=1,  # shallow: a single page keeps this cheap
         )
     )
     evidence = _wire_reference(
@@ -1012,6 +1098,34 @@ def test_integration_real_evm_shallow() -> None:
         pytest.skip(f"etherscan unreachable: {exc}")
     assert _wallets_of(result), "no wallet parsed from a real Etherscan response"
     assert all(f.output_type == "probabilistic" for f in result.findings)
+
+
+@pytest.mark.integration
+def test_integration_real_evm_pagination_busy_address() -> None:
+    """Prove pagination on a >1,000-tx address: either it pulls past one page, or the
+    per-address cap fires and is recorded — never a silent single-page truncation.
+
+    Uses page_size=1000 (the real free-tier cap) and max_pages=2, so a busy address both
+    exceeds one page (retrieved > 1000) and trips the cap (a truncation is recorded).
+    """
+    address = os.environ.get("CRYPTO_IT_ETH_ADDRESS")
+    key = os.environ.get("ETHERSCAN_API_KEY")
+    if not (address and key):
+        pytest.skip("set CRYPTO_IT_ETH_ADDRESS and ETHERSCAN_API_KEY (public values) to run this")
+    config = CryptoTraceConfig()
+    http = JsonHttpClient(config.timeout_seconds, RateLimiter(0.25))  # <= 5 calls/second
+    source = EtherscanSource(
+        config.evm_url, http, key, chainid=config.evm_chainid, max_pages=2, page_size=1000
+    )
+    try:
+        txs = source.address_transactions(address)
+    except (urllib.error.URLError, OSError, DataSourceError) as exc:
+        pytest.skip(f"etherscan unreachable: {exc}")
+    retrieved = len(txs)
+    truncated = bool(source.truncation_events)
+    assert retrieved > 1000 or truncated, (
+        f"neither paged past 1000 nor recorded a truncation: retrieved={retrieved}"
+    )
 
 
 def _wallets_of(result: ModuleResult) -> list[Entity]:

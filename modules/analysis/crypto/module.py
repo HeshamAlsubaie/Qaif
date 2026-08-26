@@ -45,12 +45,18 @@ from .config import CryptoTraceConfig
 from .datasource import CachingWalletSource, NormalizedTx, WalletDataSource
 from .engine import Direction, ProgressReporter, TraceResult, TraceTx, TraversalEngine
 from .errors import ReferenceError
-from .evm import EtherscanSource
+from .evm import EtherscanSource, EtherscanTruncation
 from .http import JsonHttpClient
 
 _MODULE_ID = "analysis.crypto"
 _MODULE_VERSION = "1.0.0"
 _OUTPUT_TYPE: OutputType = "probabilistic"
+
+# The Etherscan free tier rate-limits at 5 calls/second. The EVM path's rate limiter
+# is clamped to at least this interval so the ceiling holds even if the global
+# min-interval is configured lower (docs/ENVIRONMENT.md §14).
+_ETHERSCAN_MAX_CALLS_PER_SEC = 5
+_ETHERSCAN_MIN_INTERVAL_SECONDS = 1.0 / _ETHERSCAN_MAX_CALLS_PER_SEC
 
 # Evidence/reference types this module accepts (a wallet address or txid ref).
 _CRYPTO_TYPES = frozenset(
@@ -252,22 +258,33 @@ class CryptoTraceModule:
         source = FallbackBitcoinSource(primary, fallback)
         return CachingWalletSource(source, self._cache())
 
+    def _evm_rate_interval(self) -> float:
+        """Min seconds between Etherscan calls: the 5/s ceiling floors the global interval.
+
+        Enforces ``<= 5 calls/second`` on the Etherscan path specifically — even if the
+        global ``min_query_interval_seconds`` is configured faster — while still honouring
+        a stricter (slower) global setting.
+        """
+        return max(self._config.min_query_interval_seconds, _ETHERSCAN_MIN_INTERVAL_SECONDS)
+
     def _build_evm_source(
         self, chain: str
     ) -> WalletDataSource:  # pragma: no cover - exercised via integration
         source = EtherscanSource(
             self._config.evm_url,
-            self._http(),
+            self._http(min_interval=self._evm_rate_interval()),
             self._config.etherscan_api_key,
             chain=chain,
             chainid=self._config.evm_chainid,
+            max_pages=self._config.evm_max_pages_per_address,
         )
         return CachingWalletSource(source, self._cache())
 
-    def _http(self) -> JsonHttpClient:  # pragma: no cover - real backend construction
+    def _http(self, min_interval: float | None = None) -> JsonHttpClient:  # pragma: no cover
+        interval = self._config.min_query_interval_seconds if min_interval is None else min_interval
         return JsonHttpClient(
             self._config.timeout_seconds,
-            RateLimiter(self._config.min_query_interval_seconds),
+            RateLimiter(interval),
             max_retries=self._config.max_retries,
         )
 
@@ -376,9 +393,24 @@ class CryptoTraceModule:
                     "input_addresses": list(tx.input_addresses),
                     "output_addresses": list(tx.output_addresses),
                     "distance_hops": tx.hop,
+                    **self._asset_attributes(tx.asset, tx.asset_contract, tx.asset_decimals),
                 },
             }
         )
+
+    @staticmethod
+    def _asset_attributes(
+        asset: str | None, contract: str | None, decimals: int | None
+    ) -> dict[str, object]:
+        """Asset labelling for a Transaction entity: empty for native coin, named for a token.
+
+        A ``None`` asset is the chain's native coin (BTC/ETH) — the amount needs no label.
+        A token carries ``asset``/``token_contract``/``token_decimals`` so its amount is
+        never read as a native-coin amount of the same magnitude.
+        """
+        if asset is None:
+            return {}
+        return {"asset": asset, "token_contract": contract, "token_decimals": decimals}
 
     def _transaction_entity(self, tx: NormalizedTx, hop: int, when: datetime) -> Entity:
         timestamp = tx.timestamp or when
@@ -397,6 +429,7 @@ class CryptoTraceModule:
                     "output_addresses": [leg.address for leg in tx.outputs if leg.address],
                     "distance_hops": hop,
                     "role": "seed-transaction",
+                    **self._asset_attributes(tx.asset, tx.asset_contract, tx.asset_decimals),
                 },
             }
         )
@@ -491,6 +524,44 @@ class CryptoTraceModule:
                     when=now,
                     confidence=self._config.base_confidence,
                     method="Backend failover recorded by FallbackBitcoinSource during traversal.",
+                )
+            )
+        findings.extend(self._truncation_findings(events, evidence, now))
+        return findings
+
+    def _truncation_findings(
+        self, events: object, evidence: Evidence, now: datetime
+    ) -> list[Finding]:
+        """Surface per-address Etherscan page-cap truncations — capped history is never silent.
+
+        Same discipline as the engine's breadth truncation and the mixer/IOC suppression
+        logs: the investigator MUST see that an address's history was capped and that
+        transactions beyond the cap were not retrieved.
+        """
+        truncation_events = getattr(events, "truncation_events", None)
+        if not truncation_events:
+            return []
+        findings: list[Finding] = []
+        for event in truncation_events:
+            if not isinstance(event, EtherscanTruncation):
+                continue
+            findings.append(
+                self._finding(
+                    summary=(
+                        f"Etherscan history for {event.address} was capped on '{event.action}' at "
+                        f"the per-address page limit: {event.records_retrieved} record(s) were "
+                        f"retrieved across {event.page_cap} page(s) and transactions beyond that "
+                        f"cap were NOT retrieved. This address's history is INCOMPLETE and the "
+                        f"trace is not exhaustive here. Not confirmed evidence."
+                    ),
+                    evidence=evidence,
+                    when=now,
+                    confidence=self._config.base_confidence,
+                    method=(
+                        f"Per-address pagination cap ({event.page_cap} pages) reached in "
+                        f"EtherscanSource for action '{event.action}'; raise "
+                        f"evm_max_pages_per_address to retrieve more."
+                    ),
                 )
             )
         return findings

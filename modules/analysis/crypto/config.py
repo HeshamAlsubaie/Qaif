@@ -58,6 +58,10 @@ class CryptoTraceConfig:
     * ``bitcoin_fallback_max_pages`` — cap on offset-paginated pages the Blockchain.com
       fallback fetches per address, so a high-volume address cannot trigger a
       self-inflicted DoS (the engine's ``breadth_cap`` trims expansion regardless).
+    * ``evm_max_pages_per_address`` — cap on Etherscan ``page``/``offset`` pages fetched
+      per address *per account action* (``txlist``/``txlistinternal``/``tokentx``).
+      Reaching it with a full final page records a truncation (never a silent drop);
+      at the free-tier 1,000 records/page the default 10 covers 10,000 records/action.
     * ``blockchain_com_api_key`` / ``etherscan_api_key`` — from env only (R7).
     """
 
@@ -78,6 +82,7 @@ class CryptoTraceConfig:
     evm_url: str = DEFAULT_EVM_URL
     evm_chain: str = "ethereum"
     evm_chainid: int = DEFAULT_EVM_CHAINID
+    evm_max_pages_per_address: int = 10
     blockchain_com_api_key: str | None = None
     etherscan_api_key: str | None = None
 
@@ -140,6 +145,7 @@ class CryptoTraceConfig:
             evm_url=os.environ.get("EVM_EXPLORER_URL") or DEFAULT_EVM_URL,
             evm_chain=os.environ.get("EVM_CHAIN") or "ethereum",
             evm_chainid=int(os.environ.get("EVM_CHAINID", str(DEFAULT_EVM_CHAINID))),
+            evm_max_pages_per_address=int(os.environ.get("EVM_MAX_PAGES_PER_ADDRESS", "10")),
             blockchain_com_api_key=os.environ.get("BLOCKCHAIN_COM_API_KEY") or None,
             etherscan_api_key=os.environ.get("ETHERSCAN_API_KEY") or None,
         )

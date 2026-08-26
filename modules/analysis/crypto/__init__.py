@@ -29,7 +29,7 @@ from .errors import (
     RateLimitedError,
     ReferenceError,
 )
-from .evm import EtherscanSource
+from .evm import EtherscanSource, EtherscanTruncation
 from .module import CryptoTraceModule, TraceRequest, build_module
 
 __all__ = [
@@ -43,6 +43,7 @@ __all__ = [
     "DataSourceError",
     "Direction",
     "EtherscanSource",
+    "EtherscanTruncation",
     "EvmDataSource",
     "FallbackBitcoinSource",
     "NormalizedTx",

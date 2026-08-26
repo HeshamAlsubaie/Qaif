@@ -41,8 +41,15 @@ class NormalizedTx:
     """A backend-agnostic transaction: its id, time, and input/output legs.
 
     ``timestamp`` is timezone-aware UTC (block time) or ``None`` when the backend
-    does not report it (e.g. an unconfirmed transaction). Amounts are whole coin
-    units (BTC/ETH), never satoshis or wei — normalization happens in the backend.
+    does not report it (e.g. an unconfirmed transaction). Amounts are whole *asset*
+    units (never satoshis or wei — normalization happens in the backend).
+
+    ``asset`` names what moved: ``None`` means the chain's native coin (BTC or ETH),
+    and the amount is in that coin. A non-``None`` ``asset`` (e.g. ``"USDC"``) means
+    the legs carry a **token** amount, scaled by ``asset_decimals`` and issued by the
+    contract at ``asset_contract`` — so a token transfer is never silently read as a
+    native-coin transfer of the same magnitude (5000 USDC ≠ 5000 ETH). Native
+    transfers leave all three ``asset*`` fields ``None``.
     """
 
     txid: str
@@ -50,9 +57,12 @@ class NormalizedTx:
     inputs: tuple[TxIO, ...]
     outputs: tuple[TxIO, ...]
     chain: str
+    asset: str | None = None
+    asset_contract: str | None = None
+    asset_decimals: int | None = None
 
     def total_output(self) -> Decimal:
-        """Sum of all output amounts — the transaction's total moved value."""
+        """Sum of all output amounts — the transaction's total moved value (in ``asset``)."""
         return sum((leg.amount for leg in self.outputs), start=Decimal(0))
 
 
@@ -96,11 +106,18 @@ def tx_to_dict(tx: NormalizedTx) -> dict[str, Any]:
         "inputs": [_io_to_dict(leg) for leg in tx.inputs],
         "outputs": [_io_to_dict(leg) for leg in tx.outputs],
         "chain": tx.chain,
+        "asset": tx.asset,
+        "asset_contract": tx.asset_contract,
+        "asset_decimals": tx.asset_decimals,
     }
 
 
 def tx_from_dict(data: dict[str, Any]) -> NormalizedTx:
-    """Reconstruct a :class:`NormalizedTx` from :func:`tx_to_dict` output."""
+    """Reconstruct a :class:`NormalizedTx` from :func:`tx_to_dict` output.
+
+    The ``asset*`` fields default to ``None`` when absent, so a cache written before
+    asset tracking existed still reconstructs as a native-coin transfer.
+    """
     raw_ts = data["timestamp"]
     timestamp = datetime.fromisoformat(raw_ts).astimezone(UTC) if raw_ts is not None else None
     return NormalizedTx(
@@ -109,6 +126,9 @@ def tx_from_dict(data: dict[str, Any]) -> NormalizedTx:
         inputs=tuple(_io_from_dict(leg) for leg in data["inputs"]),
         outputs=tuple(_io_from_dict(leg) for leg in data["outputs"]),
         chain=data["chain"],
+        asset=data.get("asset"),
+        asset_contract=data.get("asset_contract"),
+        asset_decimals=data.get("asset_decimals"),
     )
 
 
