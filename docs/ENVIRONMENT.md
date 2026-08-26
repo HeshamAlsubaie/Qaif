@@ -462,3 +462,125 @@ deliberately NOT added; the modules use existing-type fallbacks:
 
 The graph gains a node type only for a first-class, correlatable identifier; the
 above three are properties of existing nodes.
+
+## 16. Unit C3 — Keyword OSINT Collection (scope addition, authorized post-2.7)
+
+C3 is a new Layer-1 ingestion unit, the **first genuine scope addition beyond
+the original 18** — authorized explicitly. The project is now **19 units**. This
+section records the design; no code is built here.
+
+### Purpose
+
+Given a keyword and a source set, collect matching external data and bring it into
+the case through the normal evidence pipeline. It is an **ingestion front-end, not
+a standalone search product** — its output is `Entity[] + Relationship[]` that
+joins the case graph (thesis, Part 3). If it ever returned free-standing "search
+results" it would become a second product and violate D3; it does not.
+
+### Sources (all authorized, each with its gate)
+
+- **API sources** (Shodan, VirusTotal, news/CTI APIs) — clean provenance.
+- **Open web** on an **investigator-provided allowlist**.
+- **Arbitrary / suspect domains** — only behind a **per-case authorization flag
+  naming the authorizing party**, the same mechanism as C2 dark web. An un-gated
+  crawl of arbitrary domains produces inadmissible evidence and risks
+  unauthorized-access and OPSEC-leak (R9) exposure.
+
+### Results enter the case (dual path, by source reliability)
+
+- **Clean API sources → confirmed evidence:** hashed, custody-tracked,
+  provenance-stamped (source URL + fetch time), then run through IOC extraction
+  (`ingestion.ioc`) to yield entities.
+- **Open-web scrapes → probabilistic indicators** (like C2): confidence,
+  `method_description`, `limitations`; land in `probabilistic_findings`.
+
+### Trigger (Shadow Agent constraint preserved — D2 / R5 / R6)
+
+The investigator triggers a search manually, OR the Shadow Agent **suggests** a
+search and the investigator clicks go. The agent **never crawls autonomously**.
+The removal test still holds: deleting the agent leaves C3 fully usable by the
+investigator.
+
+### Offline mode
+
+Case-level offline mode **hard-blocks all outbound collection** from C3, the same
+as every other external connector.
+
+### Build placement
+
+Built after **Prompt 3.4** (classifier), together with / just before **Prompt
+3.5** (OSINT profiling), because it shares collection, provenance, and
+confirmed/probabilistic-split logic with 3.5.
+
+### Entity-type forward check (like §15)
+
+C3 emits no novel indicator types — the entities are the IOCs/OSINT indicators
+extracted from what it collects, and API host/service data (Shodan ports/banners,
+VT verdicts) maps to attributes on the `IP`/`Domain`/`FileHash` node, not to new
+types. All of these are already in §5:
+
+| Entity type | Emitted from | In §5? |
+|---|---|---|
+| IP | Shodan hosts, VT, IOC extraction | Yes |
+| Domain | Shodan, VT, IOC extraction | Yes |
+| URL | captured page **address**, IOC extraction | Yes |
+| FileHash | VT verdicts, files referenced in captured text | Yes |
+| EmailAddress | IOC/OSINT extraction | Yes |
+| PhoneNumber | OSINT extraction | Yes (added 2.7) |
+| Wallet | IOC extraction | Yes |
+| Alias / Identity / Account | OSINT handles / people / profiles | Yes |
+| Mutex / RegistryKey | IOC extraction from captured text | Yes |
+| ThreatActor / Campaign / MitreTechnique | news / CTI APIs | Yes |
+| MalwareFamily | VT / CTI context | Yes (added 2.7) |
+
+**Candidate gap — flagged, NOT added: `WebResource`.** The one type §5 may not
+cover is the **captured web page / document itself** — a specific fetch (content +
+content-hash + fetch time + title/MIME) — as a first-class, correlatable node,
+distinct from:
+
+- its **`URL`** (the address — URLs rot and change; the same URL can serve
+  different content over time), and
+- the **IOCs extracted from it** (those are the indicators, not the container).
+
+Two ways to represent a capture, for you to decide:
+
+- **Fallback (no new type):** treat the capture purely as **Evidence** (Layer 2:
+  hashed, custody-tracked) plus a `URL` (address) and a `FileHash` (content hash),
+  linked by `evidence_id`. Cheapest, but `FileHash` is semantically the
+  malware/file-sample type — using it for an OSINT web capture **conflates OSINT
+  captures with malware samples** in correlation, and gives the document no
+  queryable node or metadata (title, fetch time, snippet).
+- **`WebResource` type:** a distinct node for "this captured document/page/paste/
+  article", keyed on the capture (e.g. canonical URL + content hash), carrying
+  document metadata. Lets a case correlate on "the same article/paste/leaked
+  document appeared elsewhere" without polluting `FileHash`, and gives 3.5 (OSINT
+  profiling) a clean node to hang a profile on.
+
+Recommendation: this is a real candidate (OSINT's value is often the *document*,
+not just the address), but it is **not added here**. Per §15's rule, it awaits an
+explicit, batched §5 authorization. Every other type C3 needs is already in §5, so
+absent `WebResource`, C3 has no reason to touch the constitution mid-build.
+
+### Decision — `WebResource` authorized (single addition, post C3 forward check)
+
+After the C3 forward check above, **`WebResource` was authorized and added** to §5
+(CLAUDE.md) and `core.contracts.EntityType` — a **single, explicit addition,
+distinct from the PhoneNumber/MalwareFamily batch** (§15). It is the one type C3
+needed that §5 did not cover.
+
+- **Semantics.** A `WebResource` is one specific fetch of web content: the content,
+  its content-hash (SHA-256), fetch timestamp (UTC + R8 companion at the emitting
+  layer), and source URL. It is **not** the address (that is `URL`) and **not** a
+  file sample (that is `FileHash`).
+- **Identity is the content, not the address.** `normalized_value` is the SHA-256
+  of the fetched content, lowercase hex, so the same document captured from two
+  places correlates on content; two fetches of the same bytes are one
+  `WebResource`, and the same URL serving different bytes are different
+  `WebResource`s. The source URL and fetch time are provenance attributes, not
+  identity.
+- **Why not `URL` or `FileHash` (do not re-litigate).** A `URL` is the address —
+  URLs serve different content over time, so they cannot identify a specific
+  capture. `FileHash` is the malware/file-sample type; forcing an OSINT web capture
+  onto it conflates OSINT captures with malware samples in correlation and leaves
+  the document with no queryable node of its own. A distinct type keeps the two
+  apart while still keying on content hash.

@@ -17,6 +17,7 @@ CANONICAL_TYPES = {
     "Domain",
     "URL",
     "FileHash",
+    "WebResource",
     "Wallet",
     "Transaction",
     "EmailAddress",
@@ -57,7 +58,7 @@ def make_entity(**overrides):
 
 def test_entity_type_enum_is_exactly_the_canonical_set():
     assert {member.value for member in EntityType} == CANONICAL_TYPES
-    assert len(EntityType) == 27  # not one more, not one fewer
+    assert len(EntityType) == 28  # not one more, not one fewer
 
 
 def test_minimal_confirmed_entity():
@@ -238,3 +239,57 @@ def test_malware_family_normalizes_to_lowercase_and_does_not_resolve_aliases():
     # Aliases are a correlation concern, not canonicalization: Geodo stays Geodo.
     assert normalize_value(EntityType.MALWARE_FAMILY, "Geodo") == "geodo"
     assert normalize_value(EntityType.MALWARE_FAMILY, "emotet") == "emotet"  # idempotent
+
+
+# --- WebResource: identity is the content SHA-256 (§5 addition, single, C3) ---
+
+
+def test_web_resource_normalized_value_is_content_sha256():
+    import hashlib
+
+    from core.contracts import normalize_value
+
+    content_a = b"<html>original page</html>"
+    hash_a = hashlib.sha256(content_a).hexdigest()
+
+    # value is the content hash; passed uppercase to prove lowercasing. Source URL
+    # and fetch time are provenance attributes, not the identity.
+    resource_a = make_entity(
+        entity_type=EntityType.WEB_RESOURCE,
+        value=hash_a.upper(),
+        attributes={"source_url": "http://site.example/x", "fetched_at": "2026-08-26T00:00:00Z"},
+    )
+    assert resource_a.normalized_value == hash_a  # lowercase hex content SHA-256
+    assert all(c in "0123456789abcdef" for c in resource_a.normalized_value)
+    # Idempotent.
+    assert normalize_value(EntityType.WEB_RESOURCE, resource_a.normalized_value) == hash_a
+
+
+def test_web_resource_correlates_on_content_not_url():
+    import hashlib
+
+    content = b"<html>same bytes</html>"
+    other_content = b"<html>different bytes</html>"
+    hash_same = hashlib.sha256(content).hexdigest()
+    hash_other = hashlib.sha256(other_content).hexdigest()
+
+    # Same URL, DIFFERENT bytes (e.g. a page changing over time) -> different nodes.
+    from_url_v1 = make_entity(
+        entity_type=EntityType.WEB_RESOURCE,
+        value=hash_same,
+        attributes={"source_url": "http://site.example/page"},
+    )
+    from_url_v2 = make_entity(
+        entity_type=EntityType.WEB_RESOURCE,
+        value=hash_other,
+        attributes={"source_url": "http://site.example/page"},
+    )
+    assert from_url_v1.normalized_value != from_url_v2.normalized_value
+
+    # SAME bytes captured from a DIFFERENT URL -> one node (correlates on content).
+    from_mirror = make_entity(
+        entity_type=EntityType.WEB_RESOURCE,
+        value=hash_same,
+        attributes={"source_url": "http://mirror.example/copy"},
+    )
+    assert from_mirror.normalized_value == from_url_v1.normalized_value

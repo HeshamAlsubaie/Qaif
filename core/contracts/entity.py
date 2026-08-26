@@ -24,6 +24,7 @@ class EntityType(StrEnum):
     DOMAIN = "Domain"
     URL = "URL"
     FILE_HASH = "FileHash"
+    WEB_RESOURCE = "WebResource"
     WALLET = "Wallet"
     TRANSACTION = "Transaction"
     EMAIL_ADDRESS = "EmailAddress"
@@ -215,12 +216,26 @@ def _normalize_malware_family(value: str) -> str:
     return value.strip().lower()
 
 
+def _normalize_web_resource(value: str) -> str:
+    """Lowercase hex of the fetched content's SHA-256 — a WebResource's identity.
+
+    A ``WebResource`` is one captured fetch of web content, and its identity is the
+    *content* hash: the same bytes captured from two URLs correlate to one node,
+    and the same URL serving different bytes yields different nodes. ``value`` is
+    therefore the content SHA-256 (the source URL and fetch time are provenance
+    *attributes*, not identity). Lowercased like a file hash, but a distinct entity
+    type — so an OSINT web capture never collides with a malware ``FileHash``.
+    """
+    return value.strip().lower()
+
+
 _NORMALIZERS: dict[EntityType, Callable[[str], str]] = {
     EntityType.DOMAIN: _normalize_domain,
     EntityType.IP: _normalize_ip,
     EntityType.URL: _normalize_url,
     EntityType.WALLET: _normalize_wallet,
     EntityType.FILE_HASH: _normalize_file_hash,
+    EntityType.WEB_RESOURCE: _normalize_web_resource,
     EntityType.EMAIL_ADDRESS: _normalize_email,
     EntityType.PHONE_NUMBER: _normalize_phone,
     EntityType.MALWARE_FAMILY: _normalize_malware_family,
