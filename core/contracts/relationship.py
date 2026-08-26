@@ -28,6 +28,13 @@ class RelationshipType(StrEnum):
     # for scored attribution of observed activity to an actor (Prompt 4.3) — a
     # leak-site listing is an unverified assertion, not proven attribution.
     CLAIMED = "CLAIMED"
+    # A probabilistic inference that two identifiers are co-owned/co-controlled
+    # (e.g. address clustering by the mixer module, Prompt 3.2). Deliberately an
+    # EDGE, never a merge: the two endpoints stay separate, independently visible
+    # nodes so the inference is overturnable — a destroyed distinction cannot be
+    # recovered in court. Always probabilistic (it carries a confidence), and the
+    # producing heuristic + its limitations are recorded on the accompanying Finding.
+    CLUSTERED_WITH = "CLUSTERED_WITH"
 
 
 class Relationship(BaseModel):

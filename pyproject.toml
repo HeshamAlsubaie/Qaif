@@ -56,6 +56,7 @@ cti = [
 "ingestion.cti" = "modules.ingestion.cti:build_module"
 "ingestion.darkweb" = "modules.ingestion.darkweb:build_module"
 "analysis.crypto" = "modules.analysis.crypto:build_module"
+"analysis.mixer" = "modules.analysis.mixer:build_module"
 
 # §8 defines a multi-package repo (core/, modules/, correlation/, agent/, api/)
 # under the `qaif` distribution rather than a single nested qaif/ package dir.
@@ -77,6 +78,7 @@ packages = [
     "modules.ingestion.darkweb",
     "modules.analysis",
     "modules.analysis.crypto",
+    "modules.analysis.mixer",
     "correlation",
     "agent",
     "api",
