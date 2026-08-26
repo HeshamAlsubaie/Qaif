@@ -162,7 +162,12 @@ ignore_missing_imports = true
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
 minversion = "8.0"
-testpaths = ["tests"]
+# Unit tests live in tests/. The crypto module additionally co-locates its real-API
+# integration tests under modules/analysis/crypto/tests/ so `pytest modules/analysis/
+# crypto -m integration` (the module-scoped command) collects them; listing that path
+# here keeps them in the global `pytest -m integration` run too. They are deselected by
+# default via addopts, so a normal `make test` never runs them.
+testpaths = ["tests", "modules/analysis/crypto/tests"]
 addopts = "--cov=core --cov=modules --cov=correlation --cov=agent --cov=api --cov-report=term-missing --strict-markers -m 'not integration'"
 markers = [
     "integration: runs real external containers (Docker) and pulls large images; deselected by default. Run explicitly with `pytest -m integration`.",
@@ -171,6 +176,8 @@ markers = [
 [tool.coverage.run]
 branch = true
 source = ["core", "modules", "correlation", "agent", "api"]
+# Co-located test files are tests, not product code — keep them out of coverage.
+omit = ["*/tests/*"]
 
 [tool.coverage.report]
 show_missing = true
