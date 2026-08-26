@@ -383,17 +383,72 @@ OpenCTI — and the returned bundles asserted, **before Prompt 6.5's rule-to-tes
 mapping is considered complete**. Until then, treat the live CTI path as
 unverified: the fusion logic is trustworthy, the transport to real sources is not.
 
-### ransomware.live feed mapping — VERIFIED live (Prompt 2.5)
+### ransomware.live — the REST API is Cloudflare-gated; use the static mirror (Prompt 2.5 → 3.x, RE-VERIFIED live)
 
-By contrast with the CTI clients above, the darkweb module's feed mapping **was
-run against the real feed and passed** (2026-08-26): the `integration` test hit
-`https://api.ransomware.live/v2/recentvictims` read-only and parsed ~100 live
-victims into `VictimOrg`/`Alias` entities and probabilistic findings, with zero
-artifacts. So `feeds.parse_recent_victims`'s field names (`group_name`, `victim`,
-`discovered`/`published`, `description`) match the live v2 schema — this is a
-verified transport, not a guessed one. Optional fields (`onions`, `wallets`,
-`credentials_count`) are still best-reading: the sample feed did not populate them
-in this run, so their exact keys remain unconfirmed and are read defensively.
+**Finding (verified live 2026-08-26, and this time reproducible).** The darkweb
+module was wired to `api.ransomware.live` (the v2 REST API). It retrieved **zero
+data**, because that host is behind Cloudflare bot protection:
+
+- `api.ransomware.live` (**both** the v1 `/api` and the v2 `/v2/*` REST paths)
+  answers any non-browser client with **HTTP 202 + a JavaScript challenge**, never
+  JSON. A plain `urllib`/`requests` connector cannot solve the JS challenge, so it
+  gets a challenge page (or a 202/40x), not victim records — a *silent zero-data*
+  failure, not a crash. An earlier note here read this as a "404 from their nginx";
+  the accurate diagnosis is Cloudflare gating of the API host.
+- The static mirror **`https://data.ransomware.live`** (nginx, keyless, CORS-open,
+  **no Cloudflare**) is un-gated and is the **forensically correct source**: stable
+  JSON dumps, hashable and citable. The files used are `/groups.json` (group
+  records) and `/victims.json` (31k+ victim claims; filter/sort by `discovered`).
+  **`/recentvictims.json` is NOT usable — it 302-redirects to the website, not JSON.**
+
+**The fix.** `DarkwebConfig` now defaults `feed_base_url` to
+`https://data.ransomware.live` and the allowlist to exactly `{data.ransomware.live}`
+— `api.ransomware.live` is kept **out of the active path and out of the allowlist**,
+so the egress cannot even reach the gated host. The module reads `/groups.json` and
+`/victims.json` and filters client-side.
+
+**The real field names differ from BOTH the v1 and v2 published docs.** The docs
+(and the earlier implementation) used `victim` / `group` / `attackdate` /
+`press` / `updates` / `infostealer`. The **live** mirror record is instead:
+
+- victims: `post_title` (→ VictimOrg), `group_name` (→ Alias), `discovered` and
+  `published` (two *distinct* ISO-8601-with-offset timestamps — observed vs.
+  attacker-claimed publish), `country`, `activity` (sector), `post_url` / `website`
+  (provenance), `extrainfos` (metadata; counts only if present), `description`.
+- groups: `name` (→ Alias), `locations[].fqdn` (→ OnionAddress), `type.raas`,
+  `_victim_count`, `date`, `description`.
+
+This reinforces the standing rule: **verify an external source's real response with
+a live call before trusting its documentation** — the docs were wrong three ways
+(wrong host reachability, wrong field names, wrong "recentvictims" endpoint). The
+integration test `test_integration_real_ransomware_live_mirror` now makes a **real,
+read-only** call to `data.ransomware.live/groups.json`, asserts HTTP 200, and
+asserts a real record parses to the expected group/onion shape.
+
+**R9 note — the `description` field is opaque claim text, never mined.** The live
+`description` carries the attacker's verbatim claim and frequently itemizes stolen
+victim PII (passports, driver's licences, financials, credit cards). The connector
+records **that a claim was made** and copies the text into a Finding *only*; it
+**never** runs a regex over it, never extracts an email/card/ID, and never emits any
+PII entity (EmailAddress, AccessKey, LeakedCredential-with-content, Identity, …)
+from it — proven by
+`test_description_is_finding_text_only_and_yields_no_pii_entities`. The `extrainfos`
+block is likewise reduced to **integer counts only** (`feeds._counts_only`) so no
+compromised record can reach an entity, the database, or storage — proven by
+`test_extrainfos_counts_only_never_content`.
+
+**Provenance note — the source is a bulk MUTABLE dump, not a queryable API.** The
+mirror serves one flat, continuously-updated JSON file (`victims.json`, ~21 MB,
+31k+ records and growing) that the module fetches whole and filters client-side —
+there is no server-side query and no stable per-query response. **Two fetches of
+the same "query" return different bytes**, because the corpus grows between them;
+the file is not a fixed artifact and must never be treated as one (do not hash the
+file and expect it to re-fetch identically, and do not cite "the file" as the
+evidence). The evidence is the **specific record**, not the dump: the correlation
+layer (Phase 4) must pin a darkweb claim to its record identity —
+`group_name` + `post_title` + `discovered` — together with the **fetch timestamp**,
+and must not rely on the source file being stable or re-fetchable byte-for-byte.
+Per-claim record identity is what is durable here; the containing file is not.
 
 ### Etherscan V1 API is deprecated — V2 requires an explicit `chainid` (Prompt 3.1)
 
