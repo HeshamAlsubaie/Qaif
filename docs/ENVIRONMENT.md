@@ -517,12 +517,56 @@ one `NormalizedTx` shape:
   `vout[].{scriptpubkey_address, value}`, block time under `status.block_time`,
   txid under `txid`; also satoshis.
 
-`FallbackBitcoinSource` tries Blockchain.com first and transparently switches to
-the **keyless** Blockstream backend on a rate-limit or error, **recording each
-switch** (`fallback_events`) so the module can surface which hops were resolved by
-the fallback rather than the primary — a provenance detail, never silent. This
-adapter design is module-local code, not a contract change, and does not touch
-CLAUDE.md.
+`FallbackBitcoinSource` tries the primary and transparently switches to the other
+backend on a rate-limit or error, **recording each switch** (`fallback_events`) so
+the module can surface which hops were resolved by the fallback rather than the
+primary — a provenance detail, never silent. This adapter design is module-local
+code, not a contract change, and does not touch CLAUDE.md. **The primary/fallback
+roles were inverted on 2026-08-26 — see the finding below.**
+
+### Bitcoin source priority inverted — Blockstream primary, Blockchain.com fallback (Prompt 3.2 follow-up)
+
+**Decision (2026-08-26).** The two Bitcoin backends had their roles swapped:
+**Blockstream Esplora is now the primary**, **Blockchain.com the fallback**. The
+adapter interface and the fallback mechanism are unchanged — only the order in
+`CryptoTraceModule._build_bitcoin_source` and the two default endpoint constants in
+`config.py` were reversed. The principle: **forensic reliability follows what makes
+a successful verified call, not what carries a key.** A working keyless primary
+beats a keyed one that cannot be relied on; the Blockchain.com key is retained in
+the fallback slot, unused until that backend is dependable.
+
+**What live testing actually showed (the reason, recorded accurately).** The
+original premise for the swap was "Blockchain.com 404s." Live calls on 2026-08-26
+did **not** reproduce a 404 on the endpoint the code uses, and the true picture is
+worth recording so the next person does not chase a phantom 404:
+
+- **Blockchain.com as wired** (`https://blockchain.info/rawaddr/{addr}?format=json`,
+  the `config.py` default) returns **HTTP 200** with valid JSON — *both* with and
+  without the API key. Its real failure mode is **aggressive rate-limiting**:
+  measured live, calls 1–2 returned `200` and calls 3–5 returned **`429`**. A
+  multi-hop trace makes many sequential calls, so a source that throttles after two
+  is unreliable *as a primary* — it would trip the fallback constantly. That, not a
+  404, is why it is demoted.
+- **The 404 is real but only on the wrong host.** `https://www.blockchain.com/rawaddr/…`
+  and `https://api.blockchain.com/v3/rawaddr/…` both return **404** — `rawaddr` is a
+  `blockchain.info` path that does not exist on those hosts. The code uses neither,
+  so this 404 never reaches the module; it is recorded only to explain how a "404"
+  observation arises (querying the `.com` host instead of `blockchain.info`).
+- **Blockstream Esplora is verified working and keyless.** A live depth-1 forward
+  trace seeded from the public Satoshi genesis coinbase address
+  (`1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa`, a documented historical reference, not case
+  data) hit `https://blockstream.info/api/address/1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa/txs`
+  and parsed **25 real transactions** into `Wallet`/`Transaction` entities carrying
+  real txids as `evidence_id` (sample txid
+  `431ca4bdf378ce4d00debb5be4cc3e59135434c4a88f766e8485de0c41e764e2`).
+  `FallbackBitcoinSource.fallback_events` was **empty** — the primary resolved the
+  hop directly, no fallback needed. So the keyless source is primary *specifically
+  because it succeeded on a real call*.
+
+This carries the same standing as the Etherscan V2 and Ransomware.live findings:
+an external API's real, current behaviour is established by a live call, and the
+recorded reason for a design choice is the behaviour actually observed — not the
+behaviour assumed when the choice was proposed.
 
 ## 15. Forward §5 review — entity types for Phase 3 (done before Phase 3)
 

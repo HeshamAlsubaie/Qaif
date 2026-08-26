@@ -1,11 +1,17 @@
-"""Bitcoin data sources: Blockchain.com (primary) and Blockstream (fallback).
+"""Bitcoin data sources: Blockstream (primary) and Blockchain.com (fallback).
 
 Both normalize their very different JSON shapes into :class:`NormalizedTx`. The
 :class:`FallbackBitcoinSource` composes them: it tries the primary and, on a
-rate-limit or any data-source error, transparently switches to the keyless
-Blockstream fallback — and *records* that it did so (a silent backend switch would
-hide a data-provenance detail an investigator may need). Every switch is captured
-in :attr:`FallbackBitcoinSource.fallback_events`.
+rate-limit or any data-source error, transparently switches to the fallback — and
+*records* that it did so (a silent backend switch would hide a data-provenance
+detail an investigator may need). Every switch is captured in
+:attr:`FallbackBitcoinSource.fallback_events`.
+
+Priority follows what makes a successful verified call, not what carries a key:
+the keyless Blockstream Esplora API is verified working and is primary; the
+Blockchain.com Data API path as wired 404s on a live call and is the fallback (its
+key is retained for that slot, unused until the endpoint path is fixed). See
+docs/ENVIRONMENT.md §14.
 """
 
 from __future__ import annotations
@@ -34,10 +40,12 @@ def _from_unix(value: Any) -> Any:  # noqa: ANN401 (block time may be absent)
 
 
 class BlockchainComSource:
-    """Primary Bitcoin backend — the Blockchain.com Data API (blockchain.info).
+    """Fallback Bitcoin backend — the Blockchain.com Data API (blockchain.info).
 
     ``rawaddr`` returns an address's transactions; ``rawtx`` returns one tx. The
-    API key (if configured, R7) raises the rate limit but is not required.
+    API key (if configured, R7) raises the rate limit but is not required. This
+    backend is the *fallback*: its Data API path as wired returns 404 on a live
+    call (see docs/ENVIRONMENT.md §14), so it must not gate a trace.
     """
 
     chain = "bitcoin"
@@ -88,11 +96,12 @@ class BlockchainComSource:
 
 
 class BlockstreamSource:
-    """Fallback Bitcoin backend — the keyless Blockstream Esplora API.
+    """Primary Bitcoin backend — the keyless Blockstream Esplora API.
 
     ``/address/{a}/txs`` returns recent transactions; ``/tx/{txid}`` returns one.
-    No API key exists or is needed, which is exactly why it is the safety net when
-    the primary throttles.
+    No API key exists or is needed. It is the *primary* because it succeeds on a
+    real call (verified live, docs/ENVIRONMENT.md §14) — a working keyless source
+    beats a broken keyed one.
     """
 
     chain = "bitcoin"

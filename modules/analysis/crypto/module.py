@@ -237,10 +237,13 @@ class CryptoTraceModule:
     def _build_bitcoin_source(
         self,
     ) -> WalletDataSource:  # pragma: no cover - exercised via integration
-        primary = BlockchainComSource(
-            self._config.bitcoin_primary_url, self._http(), self._config.blockchain_com_api_key
+        # Blockstream (keyless) is primary: it succeeds on a real call. Blockchain.com
+        # (keyed) is the fallback: its endpoint 404s live, so it may not gate a trace
+        # (docs/ENVIRONMENT.md §14). The key is retained for the fallback slot.
+        primary = BlockstreamSource(self._config.bitcoin_primary_url, self._http())
+        fallback = BlockchainComSource(
+            self._config.bitcoin_fallback_url, self._http(), self._config.blockchain_com_api_key
         )
-        fallback = BlockstreamSource(self._config.bitcoin_fallback_url, self._http())
         source = FallbackBitcoinSource(primary, fallback)
         return CachingWalletSource(source, self._cache())
 

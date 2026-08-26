@@ -25,8 +25,12 @@ from pathlib import Path
 # Public default endpoints (overridable via env). Not secrets — base URLs of
 # public block explorers; the darkweb module sets the same precedent with its
 # DEFAULT_FEED_BASE_URL constant.
-DEFAULT_BITCOIN_PRIMARY_URL = "https://blockchain.info"
-DEFAULT_BITCOIN_FALLBACK_URL = "https://blockstream.info/api"
+# Blockstream Esplora is the PRIMARY: keyless and verified working on a real call
+# (see docs/ENVIRONMENT.md §14). Blockchain.com is the FALLBACK: its Data API path
+# as wired 404s on a live call, so it must not gate a trace — forensic reliability
+# follows what makes a successful verified call, not what carries a key.
+DEFAULT_BITCOIN_PRIMARY_URL = "https://blockstream.info/api"
+DEFAULT_BITCOIN_FALLBACK_URL = "https://blockchain.info"
 # Etherscan V2 (V1 is deprecated; a current free key requires V2 with an explicit
 # chainid — see docs/ENVIRONMENT.md §14). chainid 1 = Ethereum mainnet.
 DEFAULT_EVM_URL = "https://api.etherscan.io/v2/api"
