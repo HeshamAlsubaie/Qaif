@@ -13,6 +13,14 @@ Every module is either an **evidence source** or a **correlation engine**. No mo
 
 **Module acceptance test:** its output must be `Entity[] + Relationship[]` conforming to the Plugin Contract. If it cannot express its output that way, it does not belong in this project.
 
+### Real evidence is the default and the requirement
+
+This platform is built to investigate REAL cases with REAL evidence. Every module operates on genuine evidence — real captures, images, logs, and on-chain data — provided by an investigator with lawful authority over it. Producing correct, admissible results on real data is a hard requirement of this project, never optional and never secondary to any test or demo.
+
+The single exception is the redistributable training lab (Prompt 6.4): a staged, synthetic incident with an INVENTED victim. This exception exists ONLY because the lab is shared beyond the investigator's own legal authorization (future cohorts receive it), so it must contain no real victim's data. It is not a preference for synthetic data — it is a distribution constraint on one teaching artifact.
+
+No other part of the platform substitutes synthetic data for real evidence.
+
 ---
 
 ## 2. Non-negotiable rules
