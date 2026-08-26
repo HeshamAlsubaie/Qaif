@@ -95,13 +95,38 @@ class ForensicModule(Protocol):
 @dataclass(frozen=True)
 class ModuleResult:
     """What a module returns. Modules never write to the database directly;
-    they return results and the core persists them (§4)."""
+    they return results and the core persists them (§4).
 
+    ``output_type`` is the result's tier and the **single source of truth** for
+    whether its output is probabilistic — a module builds its result with its own
+    declared ``output_type`` (``ModuleResult(output_type=self.output_type, ...)``).
+    :attr:`is_probabilistic` is *derived* from it, never stored independently, so the
+    two can never drift. A result whose ``output_type`` contradicts the module that
+    produced it is rejected by :func:`validate_result` (R4).
+    """
+
+    output_type: OutputType
     entities: list[Entity] = field(default_factory=list)
     relationships: list[Relationship] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     artifacts: list[Artifact] = field(default_factory=list)
     errors: list[ModuleError] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Reject an unknown ``output_type`` at construction (never a bad tier)."""
+        if self.output_type not in VALID_OUTPUT_TYPES:
+            raise ValueError(
+                f"output_type must be one of {sorted(VALID_OUTPUT_TYPES)}; got {self.output_type!r}"
+            )
+
+    @property
+    def is_probabilistic(self) -> bool:
+        """Whether this result is probabilistic — derived solely from ``output_type``.
+
+        There is deliberately no separate stored flag: this cannot disagree with
+        ``output_type`` because it *is* ``output_type``.
+        """
+        return self.output_type == "probabilistic"
 
 
 def _check_confidence_presence(output_type: str, confidence: float | None, context: str) -> None:
@@ -112,15 +137,25 @@ def _check_confidence_presence(output_type: str, confidence: float | None, conte
 
 
 def validate_result(output_type: str, result: ModuleResult) -> None:
-    """Enforce §4/R4: a probabilistic module must set a confidence on every
-    entity and relationship it emits; a confirmed module must set none.
+    """Enforce §4/R4: a module's declared tier and its result must agree, and a
+    probabilistic module must set a confidence on every entity and relationship it
+    emits while a confirmed module sets none.
 
-    This is the boundary check the core runs before persisting a module's
-    output. Raises ``ValueError`` on the first violation.
+    *output_type* is the declaring module's ``output_type``. It is cross-checked
+    against ``result.output_type`` first: a result whose tier contradicts the module
+    that produced it is rejected before any other check (there is one source of
+    truth, and this is where a disagreement is caught). This is the boundary check
+    the core runs before persisting a module's output. Raises ``ValueError`` on the
+    first violation.
     """
     if output_type not in VALID_OUTPUT_TYPES:
         raise ValueError(
             f"output_type must be one of {sorted(VALID_OUTPUT_TYPES)}; got {output_type!r}"
+        )
+    if result.output_type != output_type:
+        raise ValueError(
+            f"output_type mismatch: the module declares {output_type!r} but its ModuleResult "
+            f"carries {result.output_type!r}; a result cannot disagree with its module (R4)"
         )
     for entity in result.entities:
         _check_confidence_presence(

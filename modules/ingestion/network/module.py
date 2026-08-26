@@ -38,6 +38,7 @@ from core.contracts import (
     Evidence,
     Finding,
     ModuleResult,
+    OutputType,
     Relationship,
     RelationshipType,
     normalize_value,
@@ -51,7 +52,7 @@ from .runner import ContainerRunner, DockerContainerRunner
 
 _MODULE_ID = "ingestion.network"
 _MODULE_VERSION = "1.0.0"
-_OUTPUT_TYPE = "confirmed"
+_OUTPUT_TYPE: OutputType = "confirmed"
 
 # Evidence types / extensions this module handles.
 _PCAP_TYPES = frozenset({"pcap", "pcapng", "cap"})
@@ -174,7 +175,7 @@ class NetworkModule:
 
     module_id: str = _MODULE_ID
     module_version: str = _MODULE_VERSION
-    output_type: str = _OUTPUT_TYPE
+    output_type: OutputType = _OUTPUT_TYPE
 
     def __init__(self, config: NetworkConfig, runner: ContainerRunner | None = None) -> None:
         self._config = config
@@ -229,6 +230,7 @@ class NetworkModule:
         artifacts = self._collect_artifacts(evidence, zeek_out, zeek_run, suri_out, suri_run)
 
         result = ModuleResult(
+            output_type=self.output_type,
             entities=entities,
             relationships=relationships,
             findings=findings,

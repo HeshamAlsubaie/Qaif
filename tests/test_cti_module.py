@@ -390,7 +390,9 @@ def test_contract_rejects_confirmed_module_emitting_confidence() -> None:
         }
     )
     with pytest.raises(ValueError, match="confirmed"):
-        validate_result(module.output_type, ModuleResult(entities=[entity]))
+        validate_result(
+            module.output_type, ModuleResult(output_type=module.output_type, entities=[entity])
+        )
 
 
 def build_module_no_sources() -> CtiModule:

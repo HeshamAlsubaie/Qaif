@@ -45,6 +45,7 @@ from core.contracts import (
     Finding,
     ModuleError,
     ModuleResult,
+    OutputType,
     normalize_value,
     validate_result,
 )
@@ -56,7 +57,7 @@ from .stix import map_bundle
 
 _MODULE_ID = "ingestion.cti"
 _MODULE_VERSION = "1.0.0"
-_OUTPUT_TYPE = "confirmed"
+_OUTPUT_TYPE: OutputType = "confirmed"
 
 # Evidence types accepted for INGEST, plus the marker for enrichment inputs.
 _INGEST_TYPES = frozenset(
@@ -182,7 +183,7 @@ class CtiModule:
 
     module_id: str = _MODULE_ID
     module_version: str = _MODULE_VERSION
-    output_type: str = _OUTPUT_TYPE
+    output_type: OutputType = _OUTPUT_TYPE
 
     def __init__(self, config: CtiConfig, sources: list[CtiSource] | None = None) -> None:
         self._config = config
@@ -242,7 +243,9 @@ class CtiModule:
         if sigma_techniques:
             findings.append(self._sigma_finding(evidence, sigma_techniques, now))
 
-        result = ModuleResult(entities=builder.build(), findings=findings)
+        result = ModuleResult(
+            output_type=self.output_type, entities=builder.build(), findings=findings
+        )
         validate_result(self.output_type, result)  # confirmed => no confidence (R4)
         return result
 

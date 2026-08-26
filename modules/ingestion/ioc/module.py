@@ -37,6 +37,7 @@ from core.contracts import (
     Evidence,
     Finding,
     ModuleResult,
+    OutputType,
     normalize_value,
     validate_result,
 )
@@ -49,7 +50,7 @@ from .yara_scan import YaraPythonScanner, YaraScanner
 
 _MODULE_ID = "ingestion.ioc"
 _MODULE_VERSION = "1.0.0"
-_OUTPUT_TYPE = "confirmed"
+_OUTPUT_TYPE: OutputType = "confirmed"
 _EXCLUSION_ARTIFACT_NAME = "ingestion.ioc.exclusions.json"
 
 # Content-type gate for supports(): the evidence_type values and filename
@@ -144,7 +145,7 @@ class IocModule:
 
     module_id: str = _MODULE_ID
     module_version: str = _MODULE_VERSION
-    output_type: str = _OUTPUT_TYPE
+    output_type: OutputType = _OUTPUT_TYPE
 
     def __init__(self, config: IocConfig | None = None, scanner: YaraScanner | None = None) -> None:
         self._config = config if config is not None else IocConfig()
@@ -190,7 +191,9 @@ class IocModule:
         findings = self._run_yara(evidence, copy_path, observed_at)
         artifact = self._write_exclusion_artifact(evidence, workdir, exclusions)
 
-        result = ModuleResult(entities=entities, findings=findings, artifacts=[artifact])
+        result = ModuleResult(
+            output_type=self.output_type, entities=entities, findings=findings, artifacts=[artifact]
+        )
         # Self-check: a confirmed module must emit no confidence (R4). The core
         # runs this before persisting; running it here fails a regression at source.
         validate_result(self.output_type, result)

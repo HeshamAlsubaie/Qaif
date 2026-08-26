@@ -395,6 +395,69 @@ verified transport, not a guessed one. Optional fields (`onions`, `wallets`,
 `credentials_count`) are still best-reading: the sample feed did not populate them
 in this run, so their exact keys remain unconfirmed and are read defensively.
 
+### Etherscan V1 API is deprecated — V2 requires an explicit `chainid` (Prompt 3.1)
+
+**Finding.** Etherscan's legacy **V1** endpoint (`https://api.etherscan.io/api`)
+is deprecated. A current free API key is issued for the **V2** API
+(`https://api.etherscan.io/v2/api`), which requires an explicit **`chainid`**
+parameter on every request (`chainid=1` = Ethereum mainnet) and unifies all
+supported EVM chains behind that one endpoint. A backend written against V1
+receives **errors, not data** — and because the crypto module treats a
+data-source error as a hard failure, **every EVM trace would fail** rather than
+silently return a wrong result. (For a free key this is a loud failure, not a
+missed correlation — but a V1 backend that happened to still resolve would return
+nothing useful.)
+
+**The fix.** `modules/analysis/crypto/evm.py` targets **Etherscan V2** with an
+explicit `chainid`: the default endpoint is `…/v2/api`, `CryptoTraceConfig`
+carries `evm_chainid` (default `1`), and both the `txlist` and the
+`eth_getTransactionByHash` proxy requests include `chainid`. Unit tests assert the
+emitted URL carries `chainid=1` and `/v2/api` so a silent regression to V1 fails
+the suite.
+
+**Verification status (important).** The V2 EVM path is currently proven **only
+against mocked Etherscan responses** — the repo has no `ETHERSCAN_API_KEY`, so the
+marked integration test (`test_integration_real_evm_shallow`) **skips**. Per the
+standing rule below, the live V2 contract (endpoint, `chainid`, `txlist`/proxy
+response shapes) **must be verified against a real key** before the EVM path is
+trusted for a real case. The V2+`chainid` requirement itself is a stated finding
+to be confirmed live, not assumed from prior knowledge of the API.
+
+**The general rule this reinforces.** *An external API's real, current contract is
+verified against a live call before it is trusted — never assumed from prior
+knowledge of the API.* Prior knowledge of "the Etherscan API" is exactly what
+would have produced a V1 backend that no longer works.
+
+### Bitcoin explorer adapters — Blockchain.com vs Blockstream shape delta (Prompt 3.1)
+
+**Verified live (2026-08-26).** The Bitcoin path **was run against the real
+explorers** and passed: a depth-1 forward trace seeded from the public 2010
+"10,000 BTC pizza" transaction
+(`a1075db55d416d3ca199f55b6084e2115b9345e16c5cf302fc80e9d5fbf5d48d`, a documented
+historical reference, not case data) parsed the live response into 3 `Wallet`
+entities, 2 `Transaction` entities, and 2 `FUNDED` edges carrying real txids as
+`evidence_id`. So the adapter's field mapping matches the live schema, not a
+guessed one.
+
+**Adapter delta (design note).** Bitcoin is read behind a single
+`WalletDataSource` seam with **two structurally different backends** normalized to
+one `NormalizedTx` shape:
+
+- **Blockchain.com** (`rawaddr`/`rawtx`): inputs under `inputs[].prev_out.{addr,
+  value}`, outputs under `out[].{addr, value}`, block time under `time`, txid under
+  `hash`; satoshi integers.
+- **Blockstream Esplora** (`/address/{a}/txs`, `/tx/{txid}`): inputs under
+  `vin[].prevout.{scriptpubkey_address, value}`, outputs under
+  `vout[].{scriptpubkey_address, value}`, block time under `status.block_time`,
+  txid under `txid`; also satoshis.
+
+`FallbackBitcoinSource` tries Blockchain.com first and transparently switches to
+the **keyless** Blockstream backend on a rate-limit or error, **recording each
+switch** (`fallback_events`) so the module can surface which hops were resolved by
+the fallback rather than the primary — a provenance detail, never silent. This
+adapter design is module-local code, not a contract change, and does not touch
+CLAUDE.md.
+
 ## 15. Forward §5 review — entity types for Phase 3 (done before Phase 3)
 
 Entity-type drift has forced two mid-build §5 changes (`URL` at 2.1, `VictimOrg`
@@ -584,3 +647,46 @@ needed that §5 did not cover.
   onto it conflates OSINT captures with malware samples in correlation and leaves
   the document with no queryable node of its own. A distinct type keeps the two
   apart while still keying on content hash.
+
+## 17. Contract change — `ModuleResult.output_type` + derived `is_probabilistic` (Prompt 3.1)
+
+**What changed (contracts-code, does NOT touch CLAUDE.md).** `core.contracts`
+`ModuleResult` gained a **required** `output_type` field and a **derived**
+`is_probabilistic` property. This is a change to the plugin-contract *code*, not to
+the constitution: §4/R4's meaning is unchanged; the change makes the existing rule
+harder to violate.
+
+**Why — one source of truth, no drift.** Whether a result is probabilistic must
+have exactly one source of truth. `is_probabilistic` is a `@property` returning
+`self.output_type == "probabilistic"` — it is **never stored independently**, so it
+cannot disagree with `output_type`. A module builds its result from its own
+declared tier (`ModuleResult(output_type=self.output_type, …)`), and
+`validate_result(module.output_type, result)` **rejects a result whose tier
+contradicts the module that produced it** before any confidence check. So a
+probabilistic module cannot emit a confirmed-tier result, or vice versa. Tests:
+`test_is_probabilistic_is_derived_from_output_type`,
+`test_validate_result_rejects_module_result_tier_mismatch`, and
+`test_module_result_rejects_unknown_output_type_at_construction`
+(`tests/test_contracts_module.py`).
+
+**Blast radius (recorded, so it is not re-litigated).** All five modules
+(`ioc`, `network`, `cti`, `darkweb`, `crypto`) now construct
+`ModuleResult(output_type=self.output_type, …)` and annotate their class attribute
+as `OutputType` (aligning them with the `ForensicModule` protocol, which already
+declared `OutputType`). `mypy --strict` and the full suite pass.
+
+## 18. Crypto tracing scope — address clustering is deliberately NOT here (3.2/4.3)
+
+**Every address is its own node.** The multi-hop engine
+(`modules/analysis/crypto/engine.py`) treats each address as an independent graph
+node. It performs **no address clustering** — it never asserts that two addresses
+belong to one wallet/entity, and it never labels an address as an exchange, mixer,
+or service. It emits only what the chain proves: address A funded address B in
+transaction C, with a confidence.
+
+**Why this is recorded.** Clustering (multiple addresses = one controlling entity)
+and service/exchange labelling are **3.2/4.3 concerns**, not this module's. This
+note exists so a later clustering/attribution layer knows it is **adding**
+behaviour on top of a per-address graph, **not correcting** a clustering the engine
+already did. The engine's output is intentionally the raw, un-clustered flow graph;
+merging nodes is a separate, later, explicitly-authorized step.

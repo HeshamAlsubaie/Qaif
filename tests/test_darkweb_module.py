@@ -184,7 +184,9 @@ def test_probabilistic_entity_without_confidence_rejected_by_contract() -> None:
     )
     assert entity.confidence is None
     with pytest.raises(ValueError, match="confidence"):
-        validate_result("probabilistic", ModuleResult(entities=[entity]))
+        validate_result(
+            "probabilistic", ModuleResult(output_type="probabilistic", entities=[entity])
+        )
 
 
 def test_every_finding_is_probabilistic_with_reasoning(tmp_path: Path) -> None:

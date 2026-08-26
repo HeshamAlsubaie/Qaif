@@ -47,7 +47,7 @@ def relationship(confidence=None):
 
 
 def test_module_result_defaults_are_empty():
-    result = ModuleResult()
+    result = ModuleResult(output_type="confirmed")
     assert result.entities == []
     assert result.relationships == []
     assert result.findings == []
@@ -56,9 +56,30 @@ def test_module_result_defaults_are_empty():
 
 
 def test_module_result_is_frozen():
-    result = ModuleResult()
+    result = ModuleResult(output_type="confirmed")
     with pytest.raises(FrozenInstanceError):
         result.entities = [entity()]
+
+
+def test_module_result_rejects_unknown_output_type_at_construction():
+    with pytest.raises(ValueError, match="output_type"):
+        ModuleResult(output_type="guess")
+
+
+def test_is_probabilistic_is_derived_from_output_type():
+    # One source of truth: is_probabilistic is derived, never a second stored flag,
+    # so it can never disagree with output_type.
+    assert ModuleResult(output_type="probabilistic").is_probabilistic is True
+    assert ModuleResult(output_type="confirmed").is_probabilistic is False
+
+
+def test_validate_result_rejects_module_result_tier_mismatch():
+    # A probabilistic module cannot emit a confirmed-tier result, or vice versa —
+    # the contradiction is rejected before any confidence check.
+    with pytest.raises(ValueError, match="mismatch"):
+        validate_result("probabilistic", ModuleResult(output_type="confirmed"))
+    with pytest.raises(ValueError, match="mismatch"):
+        validate_result("confirmed", ModuleResult(output_type="probabilistic"))
 
 
 def test_artifact_valid():
@@ -104,40 +125,47 @@ def test_module_error_valid():
 
 
 def test_probabilistic_entity_without_confidence_rejected():
-    result = ModuleResult(entities=[entity(confidence=None)])
+    result = ModuleResult(output_type="probabilistic", entities=[entity(confidence=None)])
     with pytest.raises(ValueError, match="confidence"):
         validate_result("probabilistic", result)
 
 
 def test_confirmed_entity_with_confidence_rejected():
-    result = ModuleResult(entities=[entity(confidence=0.5)])
+    result = ModuleResult(output_type="confirmed", entities=[entity(confidence=0.5)])
     with pytest.raises(ValueError, match="confidence"):
         validate_result("confirmed", result)
 
 
 def test_probabilistic_entity_with_confidence_ok():
-    validate_result("probabilistic", ModuleResult(entities=[entity(confidence=0.9)]))
+    validate_result(
+        "probabilistic",
+        ModuleResult(output_type="probabilistic", entities=[entity(confidence=0.9)]),
+    )
 
 
 def test_confirmed_entity_without_confidence_ok():
-    validate_result("confirmed", ModuleResult(entities=[entity(confidence=None)]))
+    validate_result(
+        "confirmed", ModuleResult(output_type="confirmed", entities=[entity(confidence=None)])
+    )
 
 
 def test_probabilistic_relationship_without_confidence_rejected():
-    result = ModuleResult(relationships=[relationship(confidence=None)])
+    result = ModuleResult(
+        output_type="probabilistic", relationships=[relationship(confidence=None)]
+    )
     with pytest.raises(ValueError, match="confidence"):
         validate_result("probabilistic", result)
 
 
 def test_confirmed_relationship_with_confidence_rejected():
-    result = ModuleResult(relationships=[relationship(confidence=0.5)])
+    result = ModuleResult(output_type="confirmed", relationships=[relationship(confidence=0.5)])
     with pytest.raises(ValueError, match="confidence"):
         validate_result("confirmed", result)
 
 
 def test_validate_result_rejects_unknown_output_type():
     with pytest.raises(ValueError, match="output_type"):
-        validate_result("nonsense", ModuleResult())
+        validate_result("nonsense", ModuleResult(output_type="confirmed"))
 
 
 # --- Evidence view: the read-only structural protocol modules receive ---------

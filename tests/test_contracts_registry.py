@@ -23,7 +23,7 @@ class DummyModule:
         return True
 
     def analyze(self, evidence, workdir):
-        return ModuleResult()
+        return ModuleResult(output_type=self.output_type)
 
 
 def test_register_and_get():

@@ -429,7 +429,7 @@ def test_contract_rejects_a_confirmed_module_that_emits_confidence() -> None:
             "confidence": 0.9,
         }
     )
-    bad_result = ModuleResult(entities=[entity_with_confidence])
+    bad_result = ModuleResult(output_type=module.output_type, entities=[entity_with_confidence])
     with pytest.raises(ValueError, match="confirmed"):
         validate_result(module.output_type, bad_result)
 

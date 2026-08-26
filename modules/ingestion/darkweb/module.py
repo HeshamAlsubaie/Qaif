@@ -34,6 +34,7 @@ from core.contracts import (
     Evidence,
     Finding,
     ModuleResult,
+    OutputType,
     Relationship,
     RelationshipType,
     normalize_value,
@@ -47,7 +48,7 @@ from .feeds import LeakClaim, parse_recent_victims
 
 _MODULE_ID = "ingestion.darkweb"
 _MODULE_VERSION = "1.0.0"
-_OUTPUT_TYPE = "probabilistic"
+_OUTPUT_TYPE: OutputType = "probabilistic"
 
 # Evidence/reference types this module accepts (constraint 7).
 _FEED_TYPES = frozenset(
@@ -135,7 +136,7 @@ class DarkwebModule:
 
     module_id: str = _MODULE_ID
     module_version: str = _MODULE_VERSION
-    output_type: str = _OUTPUT_TYPE
+    output_type: OutputType = _OUTPUT_TYPE
 
     def __init__(self, config: DarkwebConfig, feed_client: FeedClient | None = None) -> None:
         if config.direct_onion_access:
@@ -180,7 +181,12 @@ class DarkwebModule:
         entities, relationships = graph.build()
         # No artifacts, ever: this module writes no derived files and stores no
         # content (constraint 2).
-        result = ModuleResult(entities=entities, relationships=relationships, findings=findings)
+        result = ModuleResult(
+            output_type=self.output_type,
+            entities=entities,
+            relationships=relationships,
+            findings=findings,
+        )
         validate_result(self.output_type, result)  # probabilistic => confidence required (R4)
         return result
 
