@@ -470,13 +470,24 @@ carries `evm_chainid` (default `1`), and both the `txlist` and the
 emitted URL carries `chainid=1` and `/v2/api` so a silent regression to V1 fails
 the suite.
 
-**Verification status (important).** The V2 EVM path is currently proven **only
-against mocked Etherscan responses** — the repo has no `ETHERSCAN_API_KEY`, so the
-marked integration test (`test_integration_real_evm_shallow`) **skips**. Per the
-standing rule below, the live V2 contract (endpoint, `chainid`, `txlist`/proxy
-response shapes) **must be verified against a real key** before the EVM path is
-trusted for a real case. The V2+`chainid` requirement itself is a stated finding
-to be confirmed live, not assumed from prior knowledge of the API.
+**Verification status — verified live (2026-08-26).** The V2 EVM path **was run
+against the real Etherscan endpoint** and passed. Once `ETHERSCAN_API_KEY` was
+added to `.env`, the marked integration test (`test_integration_real_evm_shallow`,
+`tests/test_crypto_module.py`) went from **skipping** (no key) to **passing** — so
+prior to this run the EVM path was proven only against mocked responses and had
+**never** been confirmed live; it now has. A depth-1 forward trace seeded from the
+public Ethereum Foundation donation address
+(`0xde0B295669a9FD93d5F28D9Ec85E40f4cB697BAE`, a documented public reference, not
+case data) hit
+`https://api.etherscan.io/v2/api?chainid=1&module=account&action=txlist&…` and
+parsed **1000 real transactions** into `Wallet`/`Transaction` entities carrying
+real txids as `evidence_id` (sample txid
+`0x9c81f44c29ff0226f835cd0a8a2f2a7eca6db52a711f8211b566fd15d3e0e8d4`, block time
+2015-08-08). So the V2 URL shape (endpoint, `chainid=1`, `txlist` response shape)
+matches the live schema, not a guessed one — **no code change was required**; the
+V2+`chainid` implementation was already correct. The contract-creation edge case
+(empty `to`) parsed correctly as a `None` output, confirming that guard against
+live data.
 
 **The general rule this reinforces.** *An external API's real, current contract is
 verified against a live call before it is trusted — never assumed from prior
