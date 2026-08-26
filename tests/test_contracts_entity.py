@@ -21,6 +21,7 @@ CANONICAL_TYPES = {
     "Transaction",
     "EmailAddress",
     "EmailMessage",
+    "PhoneNumber",
     "Account",
     "Identity",
     "AccessKey",
@@ -38,6 +39,7 @@ CANONICAL_TYPES = {
     "ThreatActor",
     "Campaign",
     "MitreTechnique",
+    "MalwareFamily",
 }
 
 
@@ -55,7 +57,7 @@ def make_entity(**overrides):
 
 def test_entity_type_enum_is_exactly_the_canonical_set():
     assert {member.value for member in EntityType} == CANONICAL_TYPES
-    assert len(EntityType) == 25  # not one more, not one fewer
+    assert len(EntityType) == 27  # not one more, not one fewer
 
 
 def test_minimal_confirmed_entity():
@@ -192,3 +194,47 @@ def test_normalized_value_is_computed_and_overrides_caller_input():
 def test_unknown_field_rejected():
     with pytest.raises(ValidationError):
         make_entity(surprise="x")
+
+
+# --- PhoneNumber / MalwareFamily normalization (§5 additions, Prompt 2.7 batch) ---
+
+
+def test_phone_number_e164_normalization_is_idempotent():
+    from core.contracts import normalize_value
+
+    once = normalize_value(EntityType.PHONE_NUMBER, "+1 (415) 555-2671")
+    assert once == "+14155552671"  # E.164 — country code present via leading '+'
+    assert normalize_value(EntityType.PHONE_NUMBER, once) == once  # idempotent
+
+
+def test_phone_number_international_00_prefix_becomes_e164():
+    from core.contracts import normalize_value
+
+    result = normalize_value(EntityType.PHONE_NUMBER, "00 44 20 7946 0958")
+    assert result == "+442079460958"
+    assert normalize_value(EntityType.PHONE_NUMBER, result) == result  # idempotent
+
+
+def test_phone_number_without_country_is_digit_stripped_not_guessed():
+    from core.contracts import normalize_value
+
+    # No '+'/'00' -> country not determinable. Digit-stripped, no invented '+'.
+    result = normalize_value(EntityType.PHONE_NUMBER, "(415) 555-2671")
+    assert result == "4155552671"
+    assert not result.startswith("+")  # the absence of '+' records "no country"
+    assert normalize_value(EntityType.PHONE_NUMBER, result) == result  # idempotent
+
+
+def test_phone_number_entity_stores_raw_value_and_e164_normalized():
+    entity = make_entity(entity_type=EntityType.PHONE_NUMBER, value="+1 415 555 2671")
+    assert entity.value == "+1 415 555 2671"  # raw form preserved
+    assert entity.normalized_value == "+14155552671"  # E.164 join key
+
+
+def test_malware_family_normalizes_to_lowercase_and_does_not_resolve_aliases():
+    from core.contracts import normalize_value
+
+    assert normalize_value(EntityType.MALWARE_FAMILY, "Emotet") == "emotet"
+    # Aliases are a correlation concern, not canonicalization: Geodo stays Geodo.
+    assert normalize_value(EntityType.MALWARE_FAMILY, "Geodo") == "geodo"
+    assert normalize_value(EntityType.MALWARE_FAMILY, "emotet") == "emotet"  # idempotent

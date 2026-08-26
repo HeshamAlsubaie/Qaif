@@ -85,7 +85,7 @@ class ModuleResult:
 
 ## 5. Canonical entity types
 
-`IP` · `Domain` · `URL` · `FileHash` · `Wallet` · `Transaction` · `EmailAddress` · `EmailMessage` · `Account` · `Identity` · `AccessKey` · `OAuthApp` · `SessionToken` · `CloudResource` · `Device` · `Process` · `Mutex` · `RegistryKey` · `Alias` · `OnionAddress` · `LeakedCredential` · `VictimOrg` · `ThreatActor` · `Campaign` · `MitreTechnique`
+`IP` · `Domain` · `URL` · `FileHash` · `Wallet` · `Transaction` · `EmailAddress` · `EmailMessage` · `PhoneNumber` · `Account` · `Identity` · `AccessKey` · `OAuthApp` · `SessionToken` · `CloudResource` · `Device` · `Process` · `Mutex` · `RegistryKey` · `Alias` · `OnionAddress` · `LeakedCredential` · `VictimOrg` · `ThreatActor` · `Campaign` · `MitreTechnique` · `MalwareFamily`
 
 Adding a new entity type requires updating the shared schema — never invent local types inside a module.
 

@@ -28,6 +28,7 @@ class EntityType(StrEnum):
     TRANSACTION = "Transaction"
     EMAIL_ADDRESS = "EmailAddress"
     EMAIL_MESSAGE = "EmailMessage"
+    PHONE_NUMBER = "PhoneNumber"
     ACCOUNT = "Account"
     IDENTITY = "Identity"
     ACCESS_KEY = "AccessKey"
@@ -45,6 +46,7 @@ class EntityType(StrEnum):
     THREAT_ACTOR = "ThreatActor"
     CAMPAIGN = "Campaign"
     MITRE_TECHNIQUE = "MitreTechnique"
+    MALWARE_FAMILY = "MalwareFamily"
 
 
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
@@ -177,6 +179,42 @@ def _normalize_url(value: str) -> str:
     return urlunsplit((scheme, netloc, parsed.path, parsed.query, parsed.fragment))
 
 
+def _normalize_phone(value: str) -> str:
+    """Normalize to E.164 when a country is determinable; else digit-strip only.
+
+    A leading ``+`` (or an international ``00`` prefix) means the country code is
+    present, so the number can be rendered E.164 as ``+<digits>``. Otherwise the
+    country is **not** determinable — the result is the digit-stripped local form
+    (no ``+``), and a country code is never guessed. The presence or absence of the
+    leading ``+`` in the normalized value is itself the record of whether E.164 was
+    achievable; a module emitting a country-less number should also note the
+    limitation on the entity (the normalizer only produces the canonical string).
+
+    Idempotent: ``+<digits>`` re-normalizes to itself, and a digit-stripped local
+    form re-normalizes to itself.
+    """
+    stripped = value.strip()
+    if stripped.startswith("+"):
+        digits = "".join(ch for ch in stripped[1:] if ch.isdigit())
+        return f"+{digits}" if digits else stripped
+    digits = "".join(ch for ch in stripped if ch.isdigit())
+    # An international '00' prefix carries the country code; convert to '+'. Only a
+    # local number is left as bare digits (country undetermined — never guessed).
+    if stripped.startswith("00") and len(digits) > 2:
+        return f"+{digits[2:]}"
+    return digits or stripped
+
+
+def _normalize_malware_family(value: str) -> str:
+    """Lowercase canonical family name.
+
+    Family *aliases* (e.g. ``Emotet`` vs ``Geodo``) are deliberately NOT resolved
+    here — mapping one family name to another is a correlation-layer concern, not
+    entity canonicalization. This only case-folds the given name.
+    """
+    return value.strip().lower()
+
+
 _NORMALIZERS: dict[EntityType, Callable[[str], str]] = {
     EntityType.DOMAIN: _normalize_domain,
     EntityType.IP: _normalize_ip,
@@ -184,6 +222,8 @@ _NORMALIZERS: dict[EntityType, Callable[[str], str]] = {
     EntityType.WALLET: _normalize_wallet,
     EntityType.FILE_HASH: _normalize_file_hash,
     EntityType.EMAIL_ADDRESS: _normalize_email,
+    EntityType.PHONE_NUMBER: _normalize_phone,
+    EntityType.MALWARE_FAMILY: _normalize_malware_family,
 }
 
 

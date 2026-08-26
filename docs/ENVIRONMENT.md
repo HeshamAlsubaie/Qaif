@@ -394,3 +394,71 @@ artifacts. So `feeds.parse_recent_victims`'s field names (`group_name`, `victim`
 verified transport, not a guessed one. Optional fields (`onions`, `wallets`,
 `credentials_count`) are still best-reading: the sample feed did not populate them
 in this run, so their exact keys remain unconfirmed and are read defensively.
+
+## 15. Forward §5 review — entity types for Phase 3 (done before Phase 3)
+
+Entity-type drift has forced two mid-build §5 changes (`URL` at 2.1, `VictimOrg`
+at 2.7). This is a forward review so Phase 3 starts with §5 already complete and
+no analysis module has any reason to touch the constitution mid-build. Reviewed
+against the current §5 (25 types). **No types are added here** — the candidates in
+the last section await an explicit, batched §5 authorization.
+
+Modules reviewed: the two gated ingestion modules (memory 2.3, cloud+BEC 2.6) and
+the five analysis modules (crypto 3.1, mixer 3.2, contract 3.3, classifier 3.4,
+osint 3.5).
+
+| Module | Entity types it will emit — all in §5 unless flagged | Needs a type §5 lacks? |
+|---|---|---|
+| **memory (2.3)** | Process, Mutex, RegistryKey, IP, Domain, FileHash, Device (drivers/modules), MitreTechnique (behaviours), Account (logged-on) | No |
+| **cloud+BEC (2.6)** | Account, Identity, AccessKey, OAuthApp, SessionToken, CloudResource, IP, Domain, URL, EmailAddress, EmailMessage | No |
+| **crypto (3.1)** | Wallet, Transaction | Borderline — a **CryptoService/Exchange** cluster node (Binance, a market). Mappable to `Alias` or a wallet attribute; a distinct type is cleaner for "which cases touch service X". |
+| **mixer (3.2)** | Wallet, Transaction | Borderline — same **CryptoService** question, for the mixer as a service (e.g. Tornado Cash). Same alternatives. |
+| **contract (3.3)** | Wallet (contract address), Transaction, FileHash (bytecode) | Likely — **SmartContract**, a deployed contract distinct from an EOA `Wallet`. Shares Wallet's address format/EIP-55 normalizer, so `Wallet` + `is_contract` attribute could serve; a distinct type keeps EOA vs contract separable for the contract-analysis module. |
+| **classifier (3.4)** | FileHash, MitreTechnique; if behavioural also Process/Mutex/RegistryKey (all in §5) | Likely — **MalwareFamily** (Emotet, LockBit). Not an actor (`ThreatActor`) nor a `Campaign`; `Alias` could hold the name but its semantics are actor handles, not malware. |
+| **osint (3.5)** | EmailAddress, Domain, IP, URL, Alias (handles), Identity (people), Account (profiles), Wallet | Yes — **PhoneNumber** has no reasonable §5 home; OSINT routinely pivots on it. Possibly **Location** (physical address/geo), lower confidence. |
+
+### Candidate §5 additions (NOT added — for a single explicit batch authorization)
+
+Listed most- to least-confident, each with the existing-type fallback so the
+decision is "add a distinct type" vs "map onto an existing type + attribute":
+
+1. **`PhoneNumber`** (osint 3.5) — HIGH. No existing §5 type fits; OSINT pivots on it. No good fallback.
+2. **`SmartContract`** (contract 3.3) — MEDIUM. Fallback: `Wallet` + `is_contract` attribute (shares the address normalizer).
+3. **`MalwareFamily`** (classifier 3.4) — MEDIUM. Fallback: `Alias` (semantically a stretch).
+4. **`CryptoService`** (crypto 3.1, mixer 3.2) — MEDIUM/LOW. Fallback: `Alias` or a wallet cluster attribute.
+5. **`Location`** (osint 3.5) — LOW. May be out of scope; flag only.
+
+If none of 2–5 is added, those modules map onto the fallbacks and emit only §5
+types (no constitution pressure); only **`PhoneNumber` (1)** has no fallback and
+would otherwise force a mid-build §5 change during 3.5. memory (2.3) and cloud+BEC
+(2.6) are fully covered by §5 as-is.
+
+### Decision (Prompt 2.7 — explicit §5 authorization)
+
+After the forward review above, exactly **two** types were authorized and added
+to §5 (CLAUDE.md) and `core.contracts.EntityType`, kept in sync, as an explicit
+batch — so Phase 3 starts with §5 complete and no analysis module touches the
+constitution mid-build:
+
+- **`PhoneNumber`** — normalized to E.164 when a country is determinable (leading
+  `+` or `00` prefix → `+<digits>`); otherwise digit-stripped with the country
+  never guessed (the absence of a leading `+` records that limitation). Raw form
+  in `value`, canonical in `normalized_value`.
+- **`MalwareFamily`** — normalized to a lowercase canonical family name; family
+  aliases (e.g. Emotet/Geodo) are a correlation-layer concern, not entity
+  canonicalization, and are not resolved by the normalizer.
+
+**Rejected — do not re-litigate.** Three candidates were considered and
+deliberately NOT added; the modules use existing-type fallbacks:
+
+- **`SmartContract`** (contract 3.3) → `Wallet` + an `is_contract` attribute,
+  reusing the EIP-55 address normalizer. EOA vs contract is an attribute, not a
+  new node type.
+- **`CryptoService`** (crypto 3.1 / mixer 3.2) → a wallet-cluster **label**
+  (attribute, or `Alias`), never a distinct node — consistent with "a cluster
+  label is metadata, not a conclusion".
+- **`Location`** (osint 3.5) → an **attribute** on the relevant entity, not an
+  entity in its own right.
+
+The graph gains a node type only for a first-class, correlatable identifier; the
+above three are properties of existing nodes.
