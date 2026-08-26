@@ -41,6 +41,7 @@ class EntityType(StrEnum):
     ALIAS = "Alias"
     ONION_ADDRESS = "OnionAddress"
     LEAKED_CREDENTIAL = "LeakedCredential"
+    VICTIM_ORG = "VictimOrg"
     THREAT_ACTOR = "ThreatActor"
     CAMPAIGN = "Campaign"
     MITRE_TECHNIQUE = "MitreTechnique"

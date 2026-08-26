@@ -34,6 +34,7 @@ CANONICAL_TYPES = {
     "Alias",
     "OnionAddress",
     "LeakedCredential",
+    "VictimOrg",
     "ThreatActor",
     "Campaign",
     "MitreTechnique",
@@ -54,7 +55,7 @@ def make_entity(**overrides):
 
 def test_entity_type_enum_is_exactly_the_canonical_set():
     assert {member.value for member in EntityType} == CANONICAL_TYPES
-    assert len(EntityType) == 24  # not one more, not one fewer
+    assert len(EntityType) == 25  # not one more, not one fewer
 
 
 def test_minimal_confirmed_entity():

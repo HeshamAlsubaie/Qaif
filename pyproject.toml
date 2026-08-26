@@ -54,6 +54,7 @@ cti = [
 "ingestion.ioc" = "modules.ingestion.ioc:build_module"
 "ingestion.network" = "modules.ingestion.network:build_module"
 "ingestion.cti" = "modules.ingestion.cti:build_module"
+"ingestion.darkweb" = "modules.ingestion.darkweb:build_module"
 
 # §8 defines a multi-package repo (core/, modules/, correlation/, agent/, api/)
 # under the `qaif` distribution rather than a single nested qaif/ package dir.
@@ -72,6 +73,7 @@ packages = [
     "modules.ingestion.ioc",
     "modules.ingestion.network",
     "modules.ingestion.cti",
+    "modules.ingestion.darkweb",
     "modules.analysis",
     "correlation",
     "agent",

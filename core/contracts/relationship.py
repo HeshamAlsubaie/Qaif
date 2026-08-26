@@ -23,6 +23,11 @@ class RelationshipType(StrEnum):
     EXECUTED_ON = "EXECUTED_ON"
     AUTHENTICATED_AS = "AUTHENTICATED_AS"
     ATTRIBUTED_TO = "ATTRIBUTED_TO"
+    # A self-reported claim (e.g. a ransomware group listing a victim on its leak
+    # site): source claims target. Distinct from ATTRIBUTED_TO, which is reserved
+    # for scored attribution of observed activity to an actor (Prompt 4.3) — a
+    # leak-site listing is an unverified assertion, not proven attribution.
+    CLAIMED = "CLAIMED"
 
 
 class Relationship(BaseModel):

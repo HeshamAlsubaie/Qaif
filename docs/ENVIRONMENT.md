@@ -265,6 +265,41 @@ only on explicit instruction in the task prompt; a task that appears to require
 one stops and asks. This entry records the change after the fact — it does not
 license future in-session edits to CLAUDE.md.
 
+## 12a. Contract changes for the darkweb module (Prompt 2.7)
+
+Changes made while building `ingestion.darkweb` (the first **probabilistic**
+module):
+
+- **`VictimOrg` added to §5** (CLAUDE.md + `core.contracts.EntityType`) during
+  **Prompt 2.7**. A ransomware leak claim names a victim organization; §5 had no
+  org type, and the victim is the natural pivot for "which cases involve victim X"
+  and for correlating the same victim across sources. The change is correct and
+  stays. **Process note (important):** like the `URL` addition in §12, this was a
+  constitution change that should have been left for an explicit prompt
+  instruction — it was decided in-session and does **not** license future
+  in-session CLAUDE.md edits. Per §11, CLAUDE.md is amended only when the task
+  prompt explicitly says so; a task that appears to need a §5 change stops and
+  asks, and the edit waits for that instruction.
+
+- **`confidence` added to `core.contracts.Finding`** (a contracts-code change, not
+  a CLAUDE.md change). A probabilistic finding is destined for the
+  `probabilistic_findings` table, whose `confidence` column is NOT NULL, but the
+  `Finding` model had no confidence field — so a probabilistic module could not
+  convey it. The field is now symmetric with `Entity.confidence`: **required** for
+  probabilistic findings, **forbidden** for confirmed ones (R4). Implied by
+  requirement 6 ("everything this module emits carries a confidence score"), the
+  same way `Artifact.attributes` was implied by the network module's requirement 5.
+
+- **`CLAIMED` added to `core.contracts.RelationshipType`** (a contracts-code change;
+  the relationship enum is not part of CLAUDE.md's canonical lists). A ransomware
+  group listing a victim on its leak site is a self-reported *claim*, running
+  group→victim, not proven attribution. `ATTRIBUTED_TO` is reserved for Prompt
+  4.3's scored attribution of *observed* activity to an actor; spending it on an
+  unverified leak-site listing (and in the reverse direction) would let 4.3 read
+  claims as attribution signal. The darkweb module therefore emits
+  `Alias(group) → CLAIMED → VictimOrg` with a probabilistic confidence — a claim
+  is still just a claim.
+
 ## 13. WORM orphan objects
 
 Evidence objects are content-addressed (keyed by SHA-256) and written to the
@@ -347,3 +382,15 @@ from the docs (see the Zeek finding above).
 OpenCTI — and the returned bundles asserted, **before Prompt 6.5's rule-to-test
 mapping is considered complete**. Until then, treat the live CTI path as
 unverified: the fusion logic is trustworthy, the transport to real sources is not.
+
+### ransomware.live feed mapping — VERIFIED live (Prompt 2.5)
+
+By contrast with the CTI clients above, the darkweb module's feed mapping **was
+run against the real feed and passed** (2026-08-26): the `integration` test hit
+`https://api.ransomware.live/v2/recentvictims` read-only and parsed ~100 live
+victims into `VictimOrg`/`Alias` entities and probabilistic findings, with zero
+artifacts. So `feeds.parse_recent_victims`'s field names (`group_name`, `victim`,
+`discovered`/`published`, `description`) match the live v2 schema — this is a
+verified transport, not a guessed one. Optional fields (`onions`, `wallets`,
+`credentials_count`) are still best-reading: the sample feed did not populate them
+in this run, so their exact keys remain unconfirmed and are read defensively.

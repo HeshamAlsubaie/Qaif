@@ -7,7 +7,7 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .common import OutputType, fill_zone_provenance, require_utc
+from .common import OutputType, fill_zone_provenance, require_utc, validate_confidence
 
 
 class Finding(BaseModel):
@@ -15,8 +15,11 @@ class Finding(BaseModel):
 
     A probabilistic finding must additionally carry non-empty
     ``method_description`` and ``limitations`` so an investigator can read *why*
-    the tool believes something and *how it could be wrong* (R4). These fields
-    are never optional and never nullable.
+    the tool believes something and *how it could be wrong* (R4), and a
+    ``confidence`` — it is destined for the ``probabilistic_findings`` table, whose
+    confidence column is NOT NULL. A confirmed finding must carry NO confidence
+    (R4: confidence is the mark of probabilistic output). These invariants are
+    symmetric with :class:`core.contracts.Entity`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -27,6 +30,7 @@ class Finding(BaseModel):
     evidence_id: str = Field(min_length=1)
     module_id: str = Field(min_length=1)
     output_type: OutputType
+    confidence: float | None = None
     method_description: str = ""
     limitations: str = ""
 
@@ -43,6 +47,11 @@ class Finding(BaseModel):
     def _timestamp_must_be_utc(cls, value: datetime) -> datetime:
         return require_utc(value)
 
+    @field_validator("confidence")
+    @classmethod
+    def _confidence_in_range(cls, value: float | None) -> float | None:
+        return validate_confidence(value)
+
     @model_validator(mode="after")
     def _probabilistic_needs_reasoning(self) -> Self:
         if self.output_type == "probabilistic":
@@ -52,4 +61,8 @@ class Finding(BaseModel):
                 )
             if not self.limitations.strip():
                 raise ValueError("a probabilistic finding requires non-empty limitations (R4)")
+            if self.confidence is None:
+                raise ValueError("a probabilistic finding requires a confidence (R4)")
+        elif self.confidence is not None:
+            raise ValueError("a confirmed finding must not carry a confidence (R4)")
         return self

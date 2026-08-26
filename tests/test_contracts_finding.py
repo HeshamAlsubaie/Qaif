@@ -83,13 +83,33 @@ def test_probabilistic_finding_requires_limitations():
         )
 
 
-def test_probabilistic_finding_with_both_fields_ok():
+def test_probabilistic_finding_with_all_fields_ok():
     finding = make_finding(
         output_type="probabilistic",
+        confidence=0.7,
         method_description="beaconing interval analysis",
         limitations="may miss jittered beacons",
     )
     assert finding.output_type == "probabilistic"
+    assert finding.confidence == 0.7
+
+
+def test_probabilistic_finding_requires_confidence():
+    with pytest.raises(ValidationError, match="confidence"):
+        make_finding(
+            output_type="probabilistic",
+            method_description="interval analysis",
+            limitations="may miss jittered beacons",
+        )
+
+
+def test_confirmed_finding_with_confidence_rejected():
+    with pytest.raises(ValidationError, match="confidence"):
+        make_finding(output_type="confirmed", confidence=0.9)
+
+
+def test_confirmed_finding_confidence_defaults_none():
+    assert make_finding().confidence is None
 
 
 def test_probabilistic_finding_whitespace_only_method_rejected():
