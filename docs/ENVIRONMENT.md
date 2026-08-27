@@ -689,29 +689,41 @@ truncation marker` — so the bug cannot pass untested against a small address.
 
 **Finding (2026-08-27).** `mb-api.abuse.ch` (MalwareBazaar) and `www.virustotal.com`
 (VirusTotal) publish AAAA records, but from some networks their **IPv6 endpoints time
-out** — the TLS handshake hangs until the socket timeout fires — while their **IPv4
-endpoints respond normally** (`curl -4 https://www.virustotal.com/api/v3/files/<hash>`
-returns HTTP 401 = auth-required, the expected unauthenticated challenge). This is the
-same class of environment/routing finding as the Zeek and Etherscan notes above: not a
-code defect and not a general egress block, but a broken IPv6 path that stalls a lookup.
-Left unaddressed it looks like an "API is down / unreachable" failure, when IPv4 works.
+out** — the TLS handshake hangs until the socket timeout fires (`_ssl.c:993: handshake
+operation timed out`) — while their **IPv4 endpoints respond normally** (`curl -4
+https://www.virustotal.com/api/v3/files/<hash>` returns HTTP 200/401, the expected
+authenticated/unauthenticated response). This is the same class of environment/routing
+finding as the Zeek and Etherscan notes above: not a code defect and not a general
+egress block, but a broken IPv6 path that stalls a lookup. Left unaddressed it looks
+like an "API is down / unreachable" failure, when IPv4 works.
 
-**The fix.** The classifier pins **IPv4** for both reputation sources. `modules/analysis/
-classifier/ipv4.py` builds a URL opener whose HTTP/HTTPS handlers resolve to `AF_INET`
-only (a drop-in `socket.create_connection` restricted to A records, swapped in via each
-connection's `_create_connection`), and the classifier injects that opener into its
-`JsonHttpClient` instances (`_build_malwarebazaar`, `_build_virustotal`). This is scoped
-to the classifier: the shared client gained an **optional** `opener` parameter that
-defaults to the stock opener, so **no other module's networking changes**, and TLS
-certificate verification is unchanged (the default SSL context is used — only the
-address family differs). The VT 4/min + 500/day budget and the MalwareBazaar
+**The fix.** The classifier pins **IPv4** for both reputation sources at the **source
+layer**, so the pin applies however the source's `JsonHttpClient` was built (urllib
+offers no per-request address-family switch; a client-level opener is easy to bypass —
+e.g. a test that constructs the source's client directly). `modules/analysis/classifier/
+ipv4.py` provides `pin_ipv4(*hosts)`, a context manager that replaces
+`socket.getaddrinfo` **for the duration of one lookup**, forcing `AF_INET` **only for the
+named host(s)** and delegating every other host to the original resolver, then restoring
+it in a `finally`. `MalwareBazaarSource.lookup` / `VirusTotalSource.lookup` wrap their
+one network call in `with pin_ipv4(<their own host>): …`. `http.client`'s
+`create_connection` looks `getaddrinfo` up as a module global at call time, so the patch
+takes effect for the real connection; TLS certificate verification is unchanged (only
+the address family differs). The VT 4/min + 500/day budget and the MalwareBazaar
 `query_status` handling are untouched.
 
-**Why record it.** A later maintainer seeing "IPv4-pinned" networking in one module and
-nowhere else needs to know it is deliberate and host-specific, not an oversight — and
-that the pin is the fix for a handshake hang, not a workaround for a filtered network.
-If these hosts fix their IPv6 routing, the pin can be removed; until then it prevents a
-30-second stall per lookup.
+**Why this is safe for other modules.** The patch is (a) scoped and restored — active
+only for the millisecond a lookup resolves — and (b) host-specific: it changes
+resolution for the named reputation host only, so a concurrent resolution of any *other*
+host during that window is passed straight through with its family intact. It does **not**
+globally break IPv6. Nothing outside the classifier's source layer is touched (an earlier
+attempt injected an IPv4 opener into the shared `JsonHttpClient`; that was reverted, since
+it changed a shared module and was bypassed by any caller that built the client itself).
+
+**Why record it.** A later maintainer seeing IPv4-forcing in one module and nowhere else
+needs to know it is deliberate and host-specific, not an oversight — and that the pin is
+the fix for a handshake hang, not a workaround for a filtered network. If these hosts fix
+their IPv6 routing, the pin can be removed; until then it prevents a multi-second stall
+(up to the socket timeout) per lookup.
 
 ## 15. Forward §5 review — entity types for Phase 3 (done before Phase 3)
 

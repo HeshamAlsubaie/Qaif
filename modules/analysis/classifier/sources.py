@@ -30,10 +30,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from modules.analysis.crypto.cache import ResponseCache, cache_key
 from modules.analysis.crypto.errors import DataSourceError
 from modules.analysis.crypto.http import JsonHttpClient
+
+from .ipv4 import pin_ipv4
 
 # MalwareBazaar query_status tokens that mean "this hash is not in the corpus" (a finding,
 # not a failure). Everything else that is not "ok" is an error surfaced to the investigator.
@@ -114,9 +117,11 @@ class MalwareBazaarSource:
         status -> a ``present=False`` report; anything else -> a :class:`DataSourceError`.
         """
         headers = {"Auth-Key": self._api_key} if self._api_key else None
-        payload = self._http.post_form(
-            self._url, {"query": "get_info", "hash": file_hash}, extra_headers=headers
-        )
+        # Pin IPv4 for this host: MalwareBazaar's IPv6 endpoint hangs on some networks (§14).
+        with pin_ipv4(urlsplit(self._url).hostname):
+            payload = self._http.post_form(
+                self._url, {"query": "get_info", "hash": file_hash}, extra_headers=headers
+            )
         if not isinstance(payload, dict):
             raise DataSourceError(f"MalwareBazaar returned a non-object body for {file_hash}")
         status = payload.get("query_status")
@@ -196,9 +201,11 @@ class VirusTotalSource:
         if not self._api_key:
             raise DataSourceError("VirusTotal lookup requires VIRUSTOTAL_API_KEY (none provided)")
         url = f"{self._base}/files/{file_hash}"
-        status_code, payload = self._http.get_json_or_status(
-            url, extra_headers={"x-apikey": self._api_key}, missing_statuses=self._MISSING
-        )
+        # Pin IPv4 for this host: VirusTotal's IPv6 endpoint hangs on some networks (§14).
+        with pin_ipv4(urlsplit(self._base).hostname):
+            status_code, payload = self._http.get_json_or_status(
+                url, extra_headers={"x-apikey": self._api_key}, missing_statuses=self._MISSING
+            )
         if status_code == 404:
             return SourceReport(
                 source=self.source_name, present=False, status="not_found", families=()

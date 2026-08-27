@@ -52,7 +52,6 @@ from modules.analysis.crypto.http import JsonHttpClient
 
 from .config import ClassifierConfig
 from .errors import ClassifierReferenceError
-from .ipv4 import ipv4_opener
 from .sources import (
     CachingReputationSource,
     MalwareBazaarSource,
@@ -258,12 +257,11 @@ class ClassifierModule:
         return self._build_virustotal()
 
     def _build_malwarebazaar(self) -> ReputationSource:  # pragma: no cover - real backend
+        # The source pins IPv4 per call (§14); the client itself needs no special config.
         http = JsonHttpClient(
             self._config.timeout_seconds,
             RateLimiter(self._config.malwarebazaar_min_interval_seconds),
             max_retries=self._config.max_retries,
-            # Pin IPv4: mb-api.abuse.ch's IPv6 endpoint hangs on some networks (§14).
-            opener=ipv4_opener(),
         )
         backend = MalwareBazaarSource(
             self._config.malwarebazaar_url, http, self._config.malwarebazaar_api_key
@@ -275,8 +273,6 @@ class ClassifierModule:
             self._config.timeout_seconds,
             RateLimiter(self._config.virustotal_rate_interval()),  # <= 4 calls/minute
             max_retries=self._config.max_retries,
-            # Pin IPv4: www.virustotal.com's IPv6 endpoint hangs on some networks (§14).
-            opener=ipv4_opener(),
         )
         backend = VirusTotalSource(
             self._config.virustotal_url, http, self._config.virustotal_api_key

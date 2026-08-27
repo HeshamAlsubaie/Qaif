@@ -48,17 +48,13 @@ class JsonHttpClient:
         limiter: RateLimiter,
         max_retries: int = 3,
         backoff_base_seconds: float = 1.0,
-        opener: urllib.request.OpenerDirector | None = None,
     ) -> None:
         self._timeout = timeout_seconds
         self._limiter = limiter
         self._max_retries = max_retries
         self._backoff_base = backoff_base_seconds
-        # A fresh, dedicated opener — shares no pool or config with any other client. A
-        # caller may inject one (e.g. the classifier pins IPv4 for hosts whose IPv6
-        # endpoints hang — docs/ENVIRONMENT.md §14); the default is the stock opener, so
-        # no other module's networking changes.
-        self._opener = opener if opener is not None else urllib.request.build_opener()
+        # A fresh, dedicated opener — shares no pool or config with any other client.
+        self._opener = urllib.request.build_opener()
 
     def get_json(self, url: str) -> Any:  # noqa: ANN401 (explorer JSON shape is backend-specific)
         """GET *url* and parse JSON, throttled and with 429 back-off. Read-only.

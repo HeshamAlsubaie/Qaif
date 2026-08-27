@@ -24,7 +24,7 @@ from .errors import (
     DataSourceError,
     RateLimitedError,
 )
-from .ipv4 import ipv4_opener
+from .ipv4 import pin_ipv4
 from .module import ClassifierModule, ClassifyRequest, build_module
 from .sources import (
     CachingReputationSource,
@@ -52,7 +52,7 @@ __all__ = [
     "SourceReport",
     "VirusTotalSource",
     "build_module",
-    "ipv4_opener",
+    "pin_ipv4",
     "report_from_dict",
     "report_to_dict",
 ]

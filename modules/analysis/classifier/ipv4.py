@@ -1,106 +1,77 @@
-"""An IPv4-pinned URL opener for the reputation sources.
+"""Force IPv4 for the classifier's reputation-source calls (docs/ENVIRONMENT.md §14).
 
 ``mb-api.abuse.ch`` (MalwareBazaar) and ``www.virustotal.com`` (VirusTotal) publish
 AAAA records whose IPv6 endpoints time out from some networks — the TLS handshake
-hangs until the socket timeout fires — while their IPv4 endpoints respond normally
-(an unauthenticated IPv4 request returns HTTP 401, the expected challenge). Both
-classifier backends therefore resolve to **IPv4 only**, pinning ``AF_INET`` at the
-socket layer so a broken IPv6 path never stalls a lookup (docs/ENVIRONMENT.md §14).
+hangs until the socket timeout fires (``_ssl.c:993: handshake operation timed out``) —
+while their IPv4 endpoints respond normally (``curl -4`` returns HTTP 200/401). urllib /
+http.client offer no per-request address-family switch, so the classifier pins **IPv4**
+at the socket layer for these calls.
 
-This is scoped to the classifier's HTTP clients: the opener built here is injected
-into the classifier's :class:`~modules.analysis.crypto.http.JsonHttpClient` instances
-only. No other module's networking is affected, and TLS certificate verification is
-unchanged (the default SSL context is used — only address-family selection differs).
+:func:`pin_ipv4` is a context manager that replaces :func:`socket.getaddrinfo` for the
+duration of a single lookup, forcing ``AF_INET`` **only for the named host(s)** and
+delegating every other host to the original resolver, then restoring it on exit. This
+makes the pin intrinsic to the source layer — it applies however the source's
+``JsonHttpClient`` was constructed (``socket.create_connection`` inside http.client
+looks ``getaddrinfo`` up as a module global at call time, so the patch takes effect for
+the real connection). Two properties keep it from "globally breaking IPv6 for other
+modules":
+
+* it is scoped and restored (``try/finally``), active only for the millisecond a lookup
+  is resolving; and
+* it changes resolution for the *named reputation hosts only* — a concurrent resolution
+  of any other host during that window is passed straight through unchanged.
 """
 
 from __future__ import annotations
 
-import http.client
 import socket
-import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 
-_Address = tuple[str, int]
+# The concrete return type of ``socket.getaddrinfo`` (avoids ``Any`` in the wrapper's
+# signature so it satisfies ``mypy --strict`` / flake8-annotations). The sockaddr union
+# mirrors typeshed's: IPv4, IPv6, and the raw ``(int, bytes)`` form.
+_AddrInfo = list[
+    tuple[
+        socket.AddressFamily,
+        socket.SocketKind,
+        int,
+        str,
+        tuple[str, int] | tuple[str, int, int, int] | tuple[int, bytes],
+    ]
+]
 
 
-def _ipv4_create_connection(
-    address: _Address,
-    timeout: float | None = None,
-    source_address: _Address | None = None,
-) -> socket.socket:
-    """Open a TCP connection to *address*, resolving to IPv4 (``AF_INET``) only.
+@contextmanager
+def pin_ipv4(*hosts: str | None) -> Iterator[None]:
+    """Resolve *hosts* to IPv4 (``AF_INET``) only for the duration of the ``with`` block.
 
-    A drop-in for :func:`socket.create_connection` restricted to A records: the stdlib
-    version tries every address family ``getaddrinfo`` returns (AAAA first on many
-    systems), which is exactly the IPv6 path that hangs here. Assumes *timeout* is a
-    real number or ``None``; the ``http.client`` global-default-timeout sentinel is
-    treated as "no explicit timeout" so it is never passed to ``settimeout``.
+    Every host in *hosts* (empty/``None`` entries are ignored) is forced to IPv4 by
+    patching :func:`socket.getaddrinfo`; any other host is resolved by the original
+    function unchanged. The original resolver is always restored on exit, including on
+    error. If no usable host is given the manager is a no-op (IPv6 is left untouched).
     """
-    host, port = address
-    settimeout = timeout if isinstance(timeout, (int, float)) else None
-    last_error: OSError | None = None
-    for family, socktype, proto, _canonname, sockaddr in socket.getaddrinfo(
-        host, port, socket.AF_INET, socket.SOCK_STREAM
-    ):
-        sock: socket.socket | None = None
-        try:
-            sock = socket.socket(family, socktype, proto)
-            if settimeout is not None:
-                sock.settimeout(settimeout)
-            if source_address is not None:
-                sock.bind(source_address)
-            sock.connect(sockaddr)
-            return sock
-        except OSError as exc:
-            last_error = exc
-            if sock is not None:
-                sock.close()
-    if last_error is not None:
-        raise last_error
-    raise OSError(f"getaddrinfo returned no IPv4 address for {host!r}")
+    targets = frozenset(host for host in hosts if host)
+    if not targets:
+        yield
+        return
 
+    original = socket.getaddrinfo
 
-class _IPv4HTTPConnection(http.client.HTTPConnection):
-    """An ``HTTPConnection`` whose socket is opened over IPv4 only."""
+    def _ipv4_only(
+        host: str | bytes | None,
+        port: str | bytes | int | None,
+        family: int = 0,
+        type: int = 0,  # noqa: A002 — matches socket.getaddrinfo's parameter name (kwarg compat)
+        proto: int = 0,
+        flags: int = 0,
+    ) -> _AddrInfo:
+        if isinstance(host, str) and host in targets:
+            family = socket.AF_INET
+        return original(host, port, family, type, proto, flags)
 
-    def connect(self) -> None:
-        # HTTPConnection.connect() opens the socket via self._create_connection(...); swapping
-        # it for the IPv4-only variant before delegating pins AF_INET without reimplementing
-        # connect() (and, for HTTPS, without touching TLS wrapping).
-        self._create_connection = _ipv4_create_connection
-        super().connect()
-
-
-class _IPv4HTTPSConnection(http.client.HTTPSConnection):
-    """An ``HTTPSConnection`` whose socket is opened over IPv4 only (TLS unchanged)."""
-
-    def connect(self) -> None:  # pragma: no cover - exercised live (real TLS handshake)
-        self._create_connection = _ipv4_create_connection
-        super().connect()
-
-
-class _IPv4HTTPHandler(urllib.request.HTTPHandler):
-    def http_open(  # pragma: no cover - exercised live (real socket open)
-        self, req: urllib.request.Request
-    ) -> http.client.HTTPResponse:
-        return self.do_open(_IPv4HTTPConnection, req)
-
-
-class _IPv4HTTPSHandler(urllib.request.HTTPSHandler):
-    def https_open(  # pragma: no cover - exercised live (real TLS socket open)
-        self, req: urllib.request.Request
-    ) -> http.client.HTTPResponse:
-        # Only the connection class (IPv4-pinned) differs from the stock HTTPSHandler; a
-        # context=None connection builds the default verifying SSL context, so certificate
-        # verification is unchanged.
-        return self.do_open(_IPv4HTTPSConnection, req)
-
-
-def ipv4_opener() -> urllib.request.OpenerDirector:
-    """Build a URL opener that resolves every request to IPv4 (``AF_INET``) only.
-
-    The IPv4-pinned HTTP/HTTPS handlers subclass the stock ones, so
-    :func:`urllib.request.build_opener` installs them in place of the defaults. TLS
-    verification is the stock default context — this changes address-family selection,
-    nothing else.
-    """
-    return urllib.request.build_opener(_IPv4HTTPHandler(), _IPv4HTTPSHandler())
+    socket.getaddrinfo = _ipv4_only
+    try:
+        yield
+    finally:
+        socket.getaddrinfo = original

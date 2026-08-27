@@ -27,7 +27,6 @@ import contextlib
 import io
 import socket
 import urllib.error
-import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -54,12 +53,7 @@ from modules.analysis.classifier import (
     SourceReport,
     VirusTotalSource,
     build_module,
-    ipv4_opener,
-)
-from modules.analysis.classifier.ipv4 import (
-    _ipv4_create_connection,
-    _IPv4HTTPConnection,
-    _IPv4HTTPSHandler,
+    pin_ipv4,
 )
 from modules.analysis.classifier.sources import CachingReputationSource
 from modules.analysis.crypto.cache import RateLimiter, ResponseCache
@@ -830,96 +824,84 @@ def test_get_json_or_status_raises_on_unlisted_status() -> None:
 # --- IPv4 pinning for the reputation sources (§14) --------------------------
 
 
-def test_ipv4_opener_installs_ipv4_pinned_handlers() -> None:
-    opener = ipv4_opener()
-    assert isinstance(opener, urllib.request.OpenerDirector)
-    # The IPv4-pinned HTTPS handler replaces the stock one (build_opener drops the default
-    # when a subclass is supplied), so every HTTPS request resolves over IPv4.
-    assert any(isinstance(h, _IPv4HTTPSHandler) for h in opener.handlers)
+def test_pin_ipv4_forces_af_inet_for_named_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, int]] = []
 
-
-class _FakeSocket:
-    def __init__(self, connect_error: OSError | None = None) -> None:
-        self.timeout: float | None = None
-        self.connected: object = None
-        self.closed = False
-        self._connect_error = connect_error
-        self.sockopts: list[tuple[int, int, int]] = []
-
-    def settimeout(self, value: float | None) -> None:
-        self.timeout = value
-
-    def connect(self, sockaddr: object) -> None:
-        if self._connect_error is not None:
-            raise self._connect_error
-        self.connected = sockaddr
-
-    def setsockopt(self, level: int, optname: int, value: int) -> None:
-        self.sockopts.append((level, optname, value))
-
-    def close(self) -> None:
-        self.closed = True
-
-
-def test_ipv4_create_connection_requests_af_inet_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: dict[str, Any] = {}
-
-    def fake_getaddrinfo(host: str, port: int, family: int, socktype: int) -> list[Any]:
-        calls["family"] = family
-        # One IPv4 result, as getaddrinfo(AF_INET, ...) would return.
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.2.3.4", port))]
-
-    made = _FakeSocket()
-
-    def fake_socket(family: int, socktype: int, proto: int) -> _FakeSocket:
-        calls["socket_family"] = family
-        return made
-
-    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    monkeypatch.setattr(socket, "socket", fake_socket)
-
-    sock = _ipv4_create_connection(("mb-api.abuse.ch", 443), 5.0)
-    # getaddrinfo was asked for AF_INET (IPv4) explicitly — never the hanging AAAA path.
-    assert calls["family"] == socket.AF_INET
-    assert calls["socket_family"] == socket.AF_INET
-    assert sock is made
-    assert made.timeout == 5.0
-    assert made.connected == ("1.2.3.4", 443)
-
-
-def test_ipv4_create_connection_raises_when_no_ipv4(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [])
-    with pytest.raises(OSError, match="no IPv4 address"):
-        _ipv4_create_connection(("nowhere.invalid", 443), 5.0)
-
-
-def test_ipv4_create_connection_propagates_connect_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fake_getaddrinfo(host: str, port: int, family: int, socktype: int) -> list[Any]:
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.2.3.4", port))]
-
-    failing = _FakeSocket(connect_error=OSError("refused"))
-    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    monkeypatch.setattr(socket, "socket", lambda *a: failing)
-    with pytest.raises(OSError, match="refused"):
-        _ipv4_create_connection(("mb-api.abuse.ch", 443), 5.0)
-    assert failing.closed  # a failed socket is closed, never leaked
-
-
-def test_ipv4_http_connection_connect_pins_ipv4(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The connect() override swaps in the IPv4 create_connection, then delegates to the stock
-    # HTTPConnection.connect() — so the resulting socket is the IPv4 one (no TLS on plain HTTP).
-    made = _FakeSocket()
-
-    def fake_getaddrinfo(host: str, port: int, family: int, socktype: int) -> list[Any]:
-        assert family == socket.AF_INET
+    def fake_getaddrinfo(
+        host: str, port: int, family: int = 0, type: int = 0, proto: int = 0, flags: int = 0
+    ) -> list[Any]:
+        seen.append((host, family))
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.2.3.4", port))]
 
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    monkeypatch.setattr(socket, "socket", lambda *a: made)
+    with pin_ipv4("mb-api.abuse.ch"):
+        # http.client resolves via create_connection -> getaddrinfo(host, port, 0, SOCK_STREAM).
+        socket.getaddrinfo("mb-api.abuse.ch", 443, 0, socket.SOCK_STREAM)
+    # Inside the block, the named host was forced to AF_INET (not the default family 0).
+    assert seen == [("mb-api.abuse.ch", socket.AF_INET)]
 
-    conn = _IPv4HTTPConnection("mb-api.abuse.ch", 443)
-    conn.connect()
-    assert conn.sock is made
-    assert made.connected == ("1.2.3.4", 443)
+
+def test_pin_ipv4_leaves_other_hosts_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, int]] = []
+
+    def fake_getaddrinfo(
+        host: str, port: int, family: int = 0, type: int = 0, proto: int = 0, flags: int = 0
+    ) -> list[Any]:
+        seen.append((host, family))
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    with pin_ipv4("www.virustotal.com"):
+        # A DIFFERENT host resolving during the window is passed through with its family intact
+        # (family 0 = AF_UNSPEC), so IPv6 is not globally broken for other modules.
+        socket.getaddrinfo("example.com", 443, 0, socket.SOCK_STREAM)
+    assert seen == [("example.com", 0)]
+
+
+def test_pin_ipv4_restores_getaddrinfo_after_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    sentinel = socket.getaddrinfo
+    with pin_ipv4("mb-api.abuse.ch"):
+        assert socket.getaddrinfo is not sentinel  # patched inside the block
+    assert socket.getaddrinfo is sentinel  # restored on exit
+
+
+def test_pin_ipv4_restores_getaddrinfo_on_error() -> None:
+    sentinel = socket.getaddrinfo
+    with contextlib.suppress(RuntimeError), pin_ipv4("mb-api.abuse.ch"):
+        raise RuntimeError("boom")
+    assert socket.getaddrinfo is sentinel  # restored even when the block raises
+
+
+def test_pin_ipv4_with_no_host_is_a_noop() -> None:
+    sentinel = socket.getaddrinfo
+    with pin_ipv4(None):  # e.g. urlsplit(...).hostname was None
+        assert socket.getaddrinfo is sentinel  # never patched when there is no host
+    assert socket.getaddrinfo is sentinel
+
+
+def test_source_lookup_pins_ipv4_for_its_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The pin is intrinsic to the source layer: a lookup forces AF_INET for its own host,
+    # regardless of how the JsonHttpClient was built (this is what the previous per-client
+    # opener missed for the direct-source integration tests).
+    families: list[int] = []
+    real = socket.getaddrinfo
+
+    def spy_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> Any:
+        if host == "mb-api.abuse.ch":
+            families.append(args[1] if len(args) > 1 else kwargs.get("family", 0))
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", spy_getaddrinfo)
+
+    class _RecordingHttp:
+        def post_form(
+            self, url: str, fields: dict[str, str], extra_headers: dict[str, str] | None = None
+        ) -> Any:
+            # Resolve the host the way http.client would, WHILE inside the source's pin block.
+            socket.getaddrinfo("mb-api.abuse.ch", 443, 0, socket.SOCK_STREAM)
+            return {"query_status": "hash_not_found", "data": []}
+
+    source = MalwareBazaarSource("https://mb-api.abuse.ch/api/v1/", _RecordingHttp(), "key")  # type: ignore[arg-type]
+    report = source.lookup(_HASH)
+    assert report.present is False  # query_status handling unchanged
+    assert families == [socket.AF_INET], "the source pinned IPv4 for its own host during lookup"
