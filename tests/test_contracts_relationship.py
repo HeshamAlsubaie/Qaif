@@ -25,6 +25,7 @@ RELATIONSHIP_TYPES = {
     "PROXIES",
     "CLASSIFIED_AS",
     "ASSOCIATED_WITH",
+    "SAME_AS",
 }
 
 

@@ -725,6 +725,41 @@ the fix for a handshake hang, not a workaround for a filtered network. If these 
 their IPv6 routing, the pin can be removed; until then it prevents a multi-second stall
 (up to the socket timeout) per lookup.
 
+### Neo4j `NEO4J_`-prefix collision crash-loops the container (Prompt 4.1)
+
+**Finding.** Neo4j 5.x reads **every** environment variable named `NEO4J_<setting>` as a server
+configuration setting, and with strict config validation ON (the 5.x default) it **refuses to
+boot** — restart-looping — if it sees a `NEO4J_`-prefixed var that is not a real setting. The
+`neo4j` service's `env_file: .env` loads the whole `.env`, which also carries the vars the
+`correlation.graph` **client** needs — `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` — plus, in the
+old `.env.example`, `NEO4J_HEAP` and `NEO4J_PAGECACHE`. None of those are valid Neo4j settings
+(the real names are `server.memory.heap.*` / `server.memory.pagecache.size`, mapped in the compose
+`environment:` block as `NEO4J_server_memory_*`), so the container saw five bogus settings and
+crash-looped before ever accepting a Bolt connection. The failure is at *container boot*, so it
+looks like "Neo4j won't start", not "bad config" — easy to misdiagnose as an image/arch problem.
+
+**Why it matters.** Layer 4 (`correlation.graph`) is the Postgres→Neo4j projection; its whole
+integration surface is a reachable Neo4j. If the container never boots, the mirror can't be built
+or verified, and the strong-merge / weak-`SAME_AS` / tier-separation guarantees can't be exercised
+against real Cypher.
+
+**The fix (two parts).**
+1. `docker-compose.yml` sets `NEO4J_server_config_strict__validation_enabled: "false"` on the
+   `neo4j` service, so the server *ignores* the stray `NEO4J_`-prefixed client vars instead of
+   dying on them. This is the robust fix: the `.env` is shared between the container and the
+   client, and the client vars legitimately need the `NEO4J_` prefix.
+2. `.env.example` no longer lists `NEO4J_HEAP` / `NEO4J_PAGECACHE` — they were the avoidable half
+   of the collision. Heap and page cache come from the compose defaults (`:-512m`) and are
+   overridden in `docker-compose.yml`, never via a bare `NEO4J_`-prefixed var in `.env`. The
+   template now lists only the vars actually needed: `NEO4J_AUTH` (container) and
+   `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD` (client).
+
+**The general rule this establishes.** *A shared `.env` loaded into a service whose runtime treats
+env vars as config is a namespace collision waiting to happen.* When a container consumes a prefix
+(`NEO4J_`, `POSTGRES_`, …) as configuration, keep client-only vars out of that service's env, or
+disable strict validation so unknown vars are tolerated — and never let a convenience alias
+(`NEO4J_HEAP`) shadow the tool's real setting name.
+
 ## 15. Forward §5 review — entity types for Phase 3 (done before Phase 3)
 
 Entity-type drift has forced two mid-build §5 changes (`URL` at 2.1, `VictimOrg`

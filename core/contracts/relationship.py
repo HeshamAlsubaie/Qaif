@@ -61,6 +61,14 @@ class RelationshipType(StrEnum):
     # the confidence reflects how many sources assert it. Distinct from CLASSIFIED_AS, which
     # is a file's malware-family LABEL; this is a looser "seen alongside in a feed" link.
     ASSOCIATED_WITH = "ASSOCIATED_WITH"
+    # A CORRELATION-LAYER edge, never emitted by an ingestion/analysis module: the graph-build
+    # (correlation.graph, Prompt 4.1) links two WEAK-identity nodes (org/actor/family/alias
+    # names) that share a normalized value. A shared name is NOT proof of identity, so the two
+    # nodes are deliberately kept SEPARATE and joined by this probabilistic SAME_AS rather than
+    # merged — the merge would be irreversible and a name collision ("Acme" vs "Acme") could not
+    # then be undone. Always probabilistic (carries a confidence), with method_description="name
+    # match across sources" and limitations noting a human must confirm/reject it.
+    SAME_AS = "SAME_AS"
 
 
 class Relationship(BaseModel):
