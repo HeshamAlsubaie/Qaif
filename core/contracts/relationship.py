@@ -35,6 +35,16 @@ class RelationshipType(StrEnum):
     # recovered in court. Always probabilistic (it carries a confidence), and the
     # producing heuristic + its limitations are recorded on the accompanying Finding.
     CLUSTERED_WITH = "CLUSTERED_WITH"
+    # A contract's deployer created it: deployer --DEPLOYED--> contract Wallet, with
+    # the creation transaction hash as the edge's evidence_id (contract module, Prompt
+    # 3.4). On-chain, immutable provenance of the contract's existence.
+    DEPLOYED = "DEPLOYED"
+    # A proxy contract delegates its logic to an implementation contract: proxy
+    # --PROXIES--> implementation Wallet (contract module, Prompt 3.4). A proxy hides
+    # its real code behind another address; surfacing that link is the forensic point.
+    # Time-of-observation: a proxy's implementation can be changed later, so the edge
+    # is probabilistic and its limitations are recorded on the accompanying Finding.
+    PROXIES = "PROXIES"
 
 
 class Relationship(BaseModel):

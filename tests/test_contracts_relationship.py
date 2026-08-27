@@ -21,6 +21,8 @@ RELATIONSHIP_TYPES = {
     "ATTRIBUTED_TO",
     "CLAIMED",
     "CLUSTERED_WITH",
+    "DEPLOYED",
+    "PROXIES",
 }
 
 

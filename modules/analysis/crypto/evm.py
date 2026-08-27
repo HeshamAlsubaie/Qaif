@@ -76,6 +76,70 @@ class EtherscanTruncation:
     page_cap: int
 
 
+@dataclass(frozen=True)
+class EvmContractCode:
+    """The bytecode at an address, from ``eth_getCode`` — the is_contract oracle.
+
+    ``bytecode`` is the raw hex the node returned. An empty program (``"0x"`` or
+    ``""``) means the address holds no code: it is an externally-owned account
+    (EOA), not a contract. Any non-empty program means bytecode is deployed there.
+    :attr:`is_contract` states only that fact — it is NOT a statement that the
+    contract is malicious, novel, or even reachable.
+    """
+
+    address: str
+    bytecode: str
+
+    @property
+    def is_contract(self) -> bool:
+        """True iff deployed bytecode exists at the address (bytecode ≠ ``0x``)."""
+        return self.bytecode not in ("", "0x", "0X")
+
+
+# The sentinel Etherscan returns in the ABI field when a contract's source has not
+# been published/verified. Matched exactly so a real (verified) ABI is never mistaken
+# for the unverified sentinel.
+_UNVERIFIED_ABI = "Contract source code not verified"
+
+
+@dataclass(frozen=True)
+class EvmContractSource:
+    """A contract's source/ABI metadata from ``getsourcecode`` (never the bytecode).
+
+    ``is_verified`` is False when Etherscan reports the source was never published
+    (:data:`_UNVERIFIED_ABI`) — in that case the contract's *behavior is unknown* and
+    must not be inferred; ``contract_name``/``compiler_version`` are typically empty.
+    ``is_proxy``/``implementation`` surface a proxy's delegate address: a proxy hides
+    its real logic behind another contract, and that link is time-of-observation (a
+    proxy's implementation can be changed later). The full ``SourceCode`` text is
+    deliberately NOT retained — this module characterizes provenance, it does not
+    decompile or read source.
+    """
+
+    address: str
+    contract_name: str
+    compiler_version: str
+    is_verified: bool
+    is_proxy: bool
+    implementation: str | None
+
+
+@dataclass(frozen=True)
+class EvmContractCreation:
+    """Deployer + creation transaction of a contract, from ``getcontractcreation``.
+
+    ``deployer`` is the address that created the contract (``contractCreator``) and
+    ``creation_txhash`` is the transaction that did so (``txHash``) — the immutable,
+    on-chain provenance of the contract's existence. ``None`` from the source means
+    the endpoint returned no creation record (e.g. an EOA, or an address the explorer
+    has no creation data for); the module surfaces that as a visible limitation.
+    """
+
+    address: str
+    deployer: str
+    creation_txhash: str
+
+
 class EtherscanSource:
     """EVM backend querying the Etherscan API family for one chain.
 
@@ -181,6 +245,97 @@ class EtherscanSource:
             outputs=(TxIO(address=receiver, amount=amount),),
             chain=self.chain,
         )
+
+    # -- contract characterization (module=proxy/contract; used by analysis.contract) --
+
+    def contract_code(self, address: str) -> EvmContractCode:
+        """Fetch deployed bytecode at *address* (``proxy``/``eth_getCode``) — the EOA oracle.
+
+        Returns the raw bytecode so the caller can decide is_contract (empty ``0x`` =>
+        EOA). Raises :class:`DataSourceError` if the node returns no ``result`` string —
+        a hop that could not be read is never returned as an empty (EOA) success.
+        """
+        url = (
+            f"{self._base}?chainid={self._chainid}&module=proxy"
+            f"&action=eth_getCode&address={address}&tag=latest{self._key()}"
+        )
+        payload = self._http.get_json(url)
+        result = payload.get("result") if isinstance(payload, dict) else None
+        if not isinstance(result, str):
+            raise DataSourceError(f"eth_getCode for {address} returned no bytecode result")
+        lowered = result.lower()
+        if "rate limit" in lowered:
+            raise RateLimitedError(f"etherscan throttled for {address} (eth_getCode): {result}")
+        return EvmContractCode(address=address, bytecode=result)
+
+    def contract_source(self, address: str) -> EvmContractSource:
+        """Fetch source/ABI metadata for *address* (``contract``/``getsourcecode``).
+
+        Reads ``result[0]``'s ContractName/CompilerVersion/ABI/Proxy/Implementation.
+        An ABI equal to :data:`_UNVERIFIED_ABI` means the source was never published —
+        ``is_verified`` is False and behavior must not be inferred. Raises
+        :class:`DataSourceError` when Etherscan reports an error (``result`` is a
+        message string) or the shape is unexpected — never a silent empty success.
+        """
+        url = (
+            f"{self._base}?chainid={self._chainid}&module=contract"
+            f"&action=getsourcecode&address={address}{self._key()}"
+        )
+        payload = self._http.get_json(url)
+        result = payload.get("result") if isinstance(payload, dict) else None
+        if isinstance(result, str):
+            lowered = result.lower()
+            if "rate limit" in lowered:
+                raise RateLimitedError(
+                    f"etherscan throttled for {address} (getsourcecode): {result}"
+                )
+            raise DataSourceError(f"etherscan getsourcecode error for {address}: {result}")
+        if not isinstance(result, list) or not result or not isinstance(result[0], dict):
+            raise DataSourceError(f"unexpected getsourcecode shape for {address}")
+        row = result[0]
+        abi = str(row.get("ABI", "")).strip()
+        implementation = str(row.get("Implementation", "")).strip()
+        return EvmContractSource(
+            address=address,
+            contract_name=str(row.get("ContractName", "")).strip(),
+            compiler_version=str(row.get("CompilerVersion", "")).strip(),
+            is_verified=bool(abi) and abi != _UNVERIFIED_ABI,
+            is_proxy=str(row.get("Proxy", "0")).strip() == "1",
+            implementation=implementation or None,
+        )
+
+    def contract_creation(self, address: str) -> EvmContractCreation | None:
+        """Fetch deployer + creation tx for *address* (``contract``/``getcontractcreation``).
+
+        Returns ``None`` when the endpoint reports no creation record (an EOA, or an
+        address with no creation data) — the module turns that into a visible
+        limitation rather than inventing a deployer. Raises :class:`DataSourceError`
+        only on an outright error/throttle, never for a legitimately empty result.
+        """
+        url = (
+            f"{self._base}?chainid={self._chainid}&module=contract"
+            f"&action=getcontractcreation&contractaddresses={address}{self._key()}"
+        )
+        payload = self._http.get_json(url)
+        result = payload.get("result") if isinstance(payload, dict) else None
+        if isinstance(result, str):
+            lowered = result.lower()
+            if "rate limit" in lowered:
+                raise RateLimitedError(
+                    f"etherscan throttled for {address} (getcontractcreation): {result}"
+                )
+            # "No data found" is a legitimate empty answer (e.g. an EOA), not an error.
+            if "no data" in lowered or "not found" in lowered:
+                return None
+            raise DataSourceError(f"etherscan getcontractcreation error for {address}: {result}")
+        if not isinstance(result, list) or not result or not isinstance(result[0], dict):
+            return None
+        row = result[0]
+        deployer = str(row.get("contractCreator", "")).strip()
+        txhash = str(row.get("txHash", "")).strip()
+        if not deployer or not txhash:
+            return None
+        return EvmContractCreation(address=address, deployer=deployer, creation_txhash=txhash)
 
     def _parse_txlist(self, tx: dict[str, Any]) -> NormalizedTx:
         """Parse an external or internal (native-ETH) transfer row. ``asset`` stays native."""
