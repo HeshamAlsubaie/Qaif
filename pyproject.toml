@@ -58,6 +58,7 @@ cti = [
 "analysis.crypto" = "modules.analysis.crypto:build_module"
 "analysis.mixer" = "modules.analysis.mixer:build_module"
 "analysis.contract" = "modules.analysis.contract:build_module"
+"analysis.classifier" = "modules.analysis.classifier:build_module"
 
 # §8 defines a multi-package repo (core/, modules/, correlation/, agent/, api/)
 # under the `qaif` distribution rather than a single nested qaif/ package dir.
@@ -81,6 +82,7 @@ packages = [
     "modules.analysis.crypto",
     "modules.analysis.mixer",
     "modules.analysis.contract",
+    "modules.analysis.classifier",
     "correlation",
     "agent",
     "api",
@@ -169,7 +171,12 @@ minversion = "8.0"
 # crypto -m integration` (the module-scoped command) collects them; listing that path
 # here keeps them in the global `pytest -m integration` run too. They are deselected by
 # default via addopts, so a normal `make test` never runs them.
-testpaths = ["tests", "modules/analysis/crypto/tests", "modules/analysis/contract/tests"]
+testpaths = [
+    "tests",
+    "modules/analysis/crypto/tests",
+    "modules/analysis/contract/tests",
+    "modules/analysis/classifier/tests",
+]
 addopts = "--cov=core --cov=modules --cov=correlation --cov=agent --cov=api --cov-report=term-missing --strict-markers -m 'not integration'"
 markers = [
     "integration: runs real external containers (Docker) and pulls large images; deselected by default. Run explicitly with `pytest -m integration`.",

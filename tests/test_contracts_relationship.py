@@ -23,6 +23,7 @@ RELATIONSHIP_TYPES = {
     "CLUSTERED_WITH",
     "DEPLOYED",
     "PROXIES",
+    "CLASSIFIED_AS",
 }
 
 

@@ -45,6 +45,14 @@ class RelationshipType(StrEnum):
     # Time-of-observation: a proxy's implementation can be changed later, so the edge
     # is probabilistic and its limitations are recorded on the accompanying Finding.
     PROXIES = "PROXIES"
+    # A file (FileHash) is labelled as belonging to a malware family by a named
+    # threat-intel source: FileHash --CLASSIFIED_AS--> MalwareFamily (classifier module,
+    # Prompt 3.5). Always probabilistic — the label is a third-party source's assignment
+    # (a MalwareBazaar signature or a VirusTotal vendor consensus), not confirmed fact:
+    # vendor detection is noisy and family naming is unstandardized across vendors, so the
+    # assigning source and its basis are recorded on the edge/entity and the accompanying
+    # Finding, and the confidence reflects whether the sources agree.
+    CLASSIFIED_AS = "CLASSIFIED_AS"
 
 
 class Relationship(BaseModel):

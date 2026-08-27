@@ -685,6 +685,34 @@ ETH figure. Test: `test_integration_real_evm_pagination_busy_address`
 (`@pytest.mark.integration`, real keyed call), asserting `retrieved > 1000 OR a
 truncation marker` — so the bug cannot pass untested against a small address.
 
+### MalwareBazaar / VirusTotal IPv6 endpoints hang; the classifier pins IPv4 (Prompt 3.4)
+
+**Finding (2026-08-27).** `mb-api.abuse.ch` (MalwareBazaar) and `www.virustotal.com`
+(VirusTotal) publish AAAA records, but from some networks their **IPv6 endpoints time
+out** — the TLS handshake hangs until the socket timeout fires — while their **IPv4
+endpoints respond normally** (`curl -4 https://www.virustotal.com/api/v3/files/<hash>`
+returns HTTP 401 = auth-required, the expected unauthenticated challenge). This is the
+same class of environment/routing finding as the Zeek and Etherscan notes above: not a
+code defect and not a general egress block, but a broken IPv6 path that stalls a lookup.
+Left unaddressed it looks like an "API is down / unreachable" failure, when IPv4 works.
+
+**The fix.** The classifier pins **IPv4** for both reputation sources. `modules/analysis/
+classifier/ipv4.py` builds a URL opener whose HTTP/HTTPS handlers resolve to `AF_INET`
+only (a drop-in `socket.create_connection` restricted to A records, swapped in via each
+connection's `_create_connection`), and the classifier injects that opener into its
+`JsonHttpClient` instances (`_build_malwarebazaar`, `_build_virustotal`). This is scoped
+to the classifier: the shared client gained an **optional** `opener` parameter that
+defaults to the stock opener, so **no other module's networking changes**, and TLS
+certificate verification is unchanged (the default SSL context is used — only the
+address family differs). The VT 4/min + 500/day budget and the MalwareBazaar
+`query_status` handling are untouched.
+
+**Why record it.** A later maintainer seeing "IPv4-pinned" networking in one module and
+nowhere else needs to know it is deliberate and host-specific, not an oversight — and
+that the pin is the fix for a handshake hang, not a workaround for a filtered network.
+If these hosts fix their IPv6 routing, the pin can be removed; until then it prevents a
+30-second stall per lookup.
+
 ## 15. Forward §5 review — entity types for Phase 3 (done before Phase 3)
 
 Entity-type drift has forced two mid-build §5 changes (`URL` at 2.1, `VictimOrg`
