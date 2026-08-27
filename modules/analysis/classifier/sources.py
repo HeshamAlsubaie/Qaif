@@ -41,6 +41,11 @@ from .ipv4 import pin_ipv4
 # MalwareBazaar query_status tokens that mean "this hash is not in the corpus" (a finding,
 # not a failure). Everything else that is not "ok" is an error surfaced to the investigator.
 _MB_NOT_FOUND_STATUSES = frozenset({"hash_not_found", "no_result", "no_results"})
+# The equivalent "nothing matched" tokens for a keyword/signature SEARCH (get_siginfo): a
+# no-match is a "no results" finding upstream (analysis.keyword_collection), never a failure.
+_MB_SEARCH_NOT_FOUND_STATUSES = frozenset(
+    {"no_results", "no_result", "signature_not_found", "tag_not_found", "hash_not_found"}
+)
 
 _SOURCE_MALWAREBAZAAR = "MalwareBazaar"
 _SOURCE_VIRUSTOTAL = "VirusTotal"
@@ -79,6 +84,25 @@ class SourceReport:
     families: tuple[SourceFamily, ...] = ()
     detections: dict[str, int] | None = None
     metadata: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class MalwareBazaarSearchResult:
+    """A normalized MalwareBazaar keyword/signature-SEARCH answer (analysis.keyword_collection).
+
+    Distinct from :class:`SourceReport` (a by-hash lookup): a *search* asks "what samples does
+    MalwareBazaar hold for this malware-family signature?" ``present`` is whether any sample
+    matched; ``family`` is the signature label MalwareBazaar returned (the canonical family
+    name); ``sample_count`` and ``sample_hashes`` are the matching samples — leads, never
+    downloaded. A no-match is ``present=False`` (a finding upstream), never an exception.
+    """
+
+    query: str
+    present: bool
+    status: str
+    family: str | None = None
+    sample_count: int = 0
+    sample_hashes: tuple[str, ...] = ()
 
 
 @runtime_checkable
@@ -167,6 +191,63 @@ class MalwareBazaarSource:
             status="ok",
             families=tuple(families),
             metadata=metadata,
+        )
+
+    def search(self, term: str, *, limit: int = 50) -> MalwareBazaarSearchResult:
+        """Keyword-SEARCH MalwareBazaar by signature (malware family). Lookup-only, no download.
+
+        A thin search seam added for ``analysis.keyword_collection`` — the source logic stays
+        here where the MalwareBazaar client, ``Auth-Key`` header, and IPv4 pin already live.
+        Uses ``get_siginfo`` (the family/signature search); branches ONLY on the ``query_status``
+        body field (the API returns HTTP 200 even on failure): ``ok`` -> the matching samples;
+        a not-found status -> an empty ``present=False`` result (a "no results" finding upstream);
+        anything else -> a :class:`DataSourceError`. Sample binaries are never fetched (no
+        ``get_file``): only their hashes are read, as leads.
+        """
+        headers = {"Auth-Key": self._api_key} if self._api_key else None
+        # Pin IPv4 for this host: MalwareBazaar's IPv6 endpoint hangs on some networks (§14).
+        with pin_ipv4(urlsplit(self._url).hostname):
+            payload = self._http.post_form(
+                self._url,
+                {"query": "get_siginfo", "signature": term, "limit": str(limit)},
+                extra_headers=headers,
+            )
+        if not isinstance(payload, dict):
+            raise DataSourceError(
+                f"MalwareBazaar returned a non-object body for signature {term!r}"
+            )
+        status = payload.get("query_status")
+        if status == "ok":
+            return self._parse_search(term, payload)
+        if status in _MB_SEARCH_NOT_FOUND_STATUSES:
+            return MalwareBazaarSearchResult(query=term, present=False, status=str(status))
+        # Any other non-'ok' status is surfaced loudly, never parsed as an empty hit (R-loud).
+        raise DataSourceError(
+            f"MalwareBazaar get_siginfo returned query_status={status!r} for signature {term!r}"
+        )
+
+    def _parse_search(self, term: str, payload: dict[str, Any]) -> MalwareBazaarSearchResult:
+        data = payload.get("data")
+        if not isinstance(data, list) or not data:
+            return MalwareBazaarSearchResult(query=term, present=False, status="ok")
+        hashes: list[str] = []
+        family: str | None = None
+        for record in data:
+            if not isinstance(record, dict):
+                continue
+            digest = record.get("sha256_hash")
+            if isinstance(digest, str) and digest.strip():
+                hashes.append(digest.strip())
+            signature = record.get("signature")
+            if family is None and isinstance(signature, str) and signature.strip():
+                family = signature.strip()
+        return MalwareBazaarSearchResult(
+            query=term,
+            present=bool(hashes),
+            status="ok",
+            family=family or term,
+            sample_count=len(hashes),
+            sample_hashes=tuple(hashes),
         )
 
 

@@ -60,6 +60,7 @@ cti = [
 "analysis.contract" = "modules.analysis.contract:build_module"
 "analysis.classifier" = "modules.analysis.classifier:build_module"
 "analysis.osint" = "modules.analysis.osint:build_module"
+"analysis.keyword_collection" = "modules.analysis.keyword_collection:build_module"
 
 # §8 defines a multi-package repo (core/, modules/, correlation/, agent/, api/)
 # under the `qaif` distribution rather than a single nested qaif/ package dir.
@@ -85,6 +86,7 @@ packages = [
     "modules.analysis.contract",
     "modules.analysis.classifier",
     "modules.analysis.osint",
+    "modules.analysis.keyword_collection",
     "correlation",
     "agent",
     "api",
@@ -179,6 +181,7 @@ testpaths = [
     "modules/analysis/contract/tests",
     "modules/analysis/classifier/tests",
     "modules/analysis/osint/tests",
+    "modules/analysis/keyword_collection/tests",
 ]
 addopts = "--cov=core --cov=modules --cov=correlation --cov=agent --cov=api --cov-report=term-missing --strict-markers -m 'not integration'"
 markers = [

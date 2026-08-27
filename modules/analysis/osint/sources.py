@@ -40,6 +40,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
+from urllib.parse import quote
 
 from modules.analysis.crypto.cache import ResponseCache, cache_key
 from modules.analysis.crypto.errors import DataSourceError
@@ -106,6 +107,24 @@ class ThreatAssociation:
     kind: str  # "pulse" | "malware_family"
     source: str
     basis: str
+
+
+@dataclass(frozen=True)
+class OtxPulseHit:
+    """One OTX pulse returned by a keyword SEARCH (analysis.keyword_collection).
+
+    Distinct from a by-indicator lookup: a *search* asks "which OTX pulses mention this
+    keyword?". ``families`` are the malware families the pulse names (mapped to
+    ``MalwareFamily`` entities upstream); ``name``/``adversary``/``tags`` are provenance for the
+    lead. A pulse match is a lead, never confirmed relevance.
+    """
+
+    pulse_id: str
+    name: str
+    families: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    adversary: str | None = None
+    reference_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -378,6 +397,54 @@ class OtxSource(_HttpSource):
                 if isinstance(name, str) and name.strip():
                     families.append(name.strip())
         return families
+
+    def search_pulses(self, keyword: str, *, limit: int = 50) -> tuple[OtxPulseHit, ...]:
+        """Keyword-SEARCH OTX pulses (``GET /search/pulses?q=...``) — authenticated, read-only.
+
+        A thin search seam added for ``analysis.keyword_collection`` — the OTX logic stays here
+        where the client, the ``X-OTX-API-KEY`` header, and the IPv4 pin already live. The header
+        is ALWAYS attached (an unauthenticated search silently returns the public tier). A 404 or
+        an empty result set is "no pulses matched" — an empty tuple (a "no results" finding
+        upstream), never a failure. It creates/submits nothing (R9): search is a read.
+        """
+        if not self._api_key:
+            raise DataSourceError("OTX pulse search requires OTX_API_KEY (none provided)")
+        url = f"{self._base}/search/pulses?q={quote(keyword)}&limit={limit}"
+        headers = {"X-OTX-API-KEY": self._api_key}
+        status, payload = self._get_or_status(url, frozenset({404}), headers=headers)
+        if status == 404 or not isinstance(payload, dict):
+            return ()
+        results = payload.get("results")
+        if not isinstance(results, list):
+            return ()
+        hits: list[OtxPulseHit] = []
+        for pulse in results:
+            if not isinstance(pulse, dict):
+                continue
+            name = pulse.get("name")
+            if not (isinstance(name, str) and name.strip()):
+                continue
+            raw_tags = pulse.get("tags")
+            tags = (
+                tuple(t.strip() for t in raw_tags if isinstance(t, str) and t.strip())
+                if isinstance(raw_tags, list)
+                else ()
+            )
+            adversary = pulse.get("adversary")
+            references = pulse.get("references")
+            hits.append(
+                OtxPulseHit(
+                    pulse_id=str(pulse.get("id") or ""),
+                    name=name.strip(),
+                    families=tuple(self._pulse_families(pulse.get("malware_families"))),
+                    tags=tags,
+                    adversary=adversary.strip()
+                    if isinstance(adversary, str) and adversary.strip()
+                    else None,
+                    reference_count=len(references) if isinstance(references, list) else 0,
+                )
+            )
+        return tuple(hits)
 
 
 # -- AbuseIPDB --------------------------------------------------------------

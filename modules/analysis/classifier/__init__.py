@@ -28,6 +28,7 @@ from .ipv4 import pin_ipv4
 from .module import ClassifierModule, ClassifyRequest, build_module
 from .sources import (
     CachingReputationSource,
+    MalwareBazaarSearchResult,
     MalwareBazaarSource,
     ReputationSource,
     SourceFamily,
@@ -45,6 +46,7 @@ __all__ = [
     "ClassifierReferenceError",
     "ClassifyRequest",
     "DataSourceError",
+    "MalwareBazaarSearchResult",
     "MalwareBazaarSource",
     "RateLimitedError",
     "ReputationSource",

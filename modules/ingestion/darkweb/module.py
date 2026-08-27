@@ -250,6 +250,23 @@ class DarkwebModule:
         validate_result(self.output_type, result)  # probabilistic => confidence required (R4)
         return result
 
+    # -- keyword search seam (analysis.keyword_collection) ------------------
+
+    def search_victims(self, keyword: str) -> list[LeakClaim]:
+        """Keyword-SEARCH the ransomware.live victims mirror; return matching leak-claim metadata.
+
+        A thin search seam added for ``analysis.keyword_collection`` — the source logic stays
+        here where the read-only feed client, its cache, its rate-limiter, and the
+        :func:`parse_victims` field mapping already live. It reuses the exact same client-side
+        filter :meth:`analyze` uses for a keyword reference (substring of the victim title or the
+        group handle over the cached static dump). No new egress, no new client, no onion access:
+        it reads the same keyless static JSON mirror and never fetches leaked content (R9).
+        """
+        base = self._config.feed_base_url.rstrip("/")
+        url = f"{base}/victims.json"
+        payload = self._client.get_json(url)  # read-only; metadata JSON only, cached
+        return self._select(parse_victims(payload, url), _Target("keyword", keyword))
+
     # -- helpers ------------------------------------------------------------
 
     def _parse_reference(self, evidence: Evidence) -> _Target:
