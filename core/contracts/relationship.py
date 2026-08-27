@@ -53,6 +53,14 @@ class RelationshipType(StrEnum):
     # assigning source and its basis are recorded on the edge/entity and the accompanying
     # Finding, and the confidence reflects whether the sources agree.
     CLASSIFIED_AS = "CLASSIFIED_AS"
+    # A passive-OSINT indicator (an IP or Domain) is associated with a threat-intel object
+    # — e.g. a MalwareFamily named by an AlienVault OTX pulse: indicator --ASSOCIATED_WITH-->
+    # MalwareFamily (osint module, Prompt 3.5/C3). Always probabilistic: the association is a
+    # third-party feed's assertion (a community pulse), not confirmed activity, so the naming
+    # source and its basis are recorded on the edge/entity and the accompanying Finding, and
+    # the confidence reflects how many sources assert it. Distinct from CLASSIFIED_AS, which
+    # is a file's malware-family LABEL; this is a looser "seen alongside in a feed" link.
+    ASSOCIATED_WITH = "ASSOCIATED_WITH"
 
 
 class Relationship(BaseModel):

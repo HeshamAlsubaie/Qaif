@@ -36,6 +36,7 @@ from .evm import (
     EvmContractCreation,
     EvmContractSource,
 )
+from .ipv4 import pin_ipv4
 from .module import CryptoTraceModule, TraceRequest, build_module
 
 __all__ = [
@@ -67,4 +68,5 @@ __all__ = [
     "WalletDataSource",
     "build_module",
     "cache_key",
+    "pin_ipv4",
 ]
