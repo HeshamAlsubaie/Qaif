@@ -91,6 +91,7 @@ packages = [
     "modules.correlation.graph",
     "modules.correlation.timeline",
     "modules.correlation.attribution",
+    "modules.agent",
     "correlation",
     "agent",
     "api",
@@ -189,6 +190,7 @@ testpaths = [
     "modules/correlation/graph/tests",
     "modules/correlation/timeline/tests",
     "modules/correlation/attribution/tests",
+    "modules/agent/tests",
 ]
 addopts = "--cov=core --cov=modules --cov=correlation --cov=agent --cov=api --cov-report=term-missing --strict-markers -m 'not integration'"
 markers = [

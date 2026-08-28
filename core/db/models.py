@@ -27,6 +27,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Float,
     ForeignKey,
@@ -239,7 +240,12 @@ class AiSuggestion(Base):
 
     Every suggestion must cite at least one piece of evidence — a citation-free
     AI output is unstorable — and any non-``pending`` row must record who
-    reviewed it and when.
+    reviewed it and when. An AI suggestion is ALWAYS probabilistic and machine-
+    inferred (R4/R6): ``output_type`` is CHECKed to ``'probabilistic'`` and
+    ``machine_inferred`` to ``true``, so a confirmed or human-attributed AI row is
+    physically unstorable. ``provider``/``model_name``/``model_version`` name the
+    backend that produced it, and ``reasoning`` records the model's stated
+    reasoning (it is a guess, shown as such — never a fact).
     """
 
     __tablename__ = "ai_suggestions"
@@ -254,8 +260,20 @@ class AiSuggestion(Base):
     # element existence is validated by the AI layer; the cardinality floor is
     # enforced here (R6).
     cited_evidence_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), nullable=False)
+    # The model backend that produced this suggestion (e.g. "groq", "ollama") and its identity.
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, server_default="")
     model_name: Mapped[str] = mapped_column(String(255), nullable=False)
     model_version: Mapped[str] = mapped_column(String(255), nullable=False)
+    # R4: an AI suggestion is always probabilistic (a confirmed AI row is unstorable).
+    output_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="probabilistic"
+    )
+    # R6: always machine-inferred — a human-attributed AI row is unstorable.
+    machine_inferred: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+    # The model's stated reasoning (Boundary 4): shown as an AI guess, never as fact.
+    reasoning: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     reviewed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -273,5 +291,13 @@ class AiSuggestion(Base):
         CheckConstraint(
             "status = 'pending' OR (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)",
             name="ck_ai_suggestions_reviewer_when_decided",
+        ),
+        CheckConstraint(
+            "output_type = 'probabilistic'",
+            name="ck_ai_suggestions_output_type_probabilistic",
+        ),
+        CheckConstraint(
+            "machine_inferred = true",
+            name="ck_ai_suggestions_machine_inferred_true",
         ),
     )
