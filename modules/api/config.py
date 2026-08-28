@@ -19,8 +19,15 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-# Vite's default dev origin — the local frontend this API serves during development.
-DEFAULT_CORS_ORIGINS: tuple[str, ...] = ("http://localhost:5173",)
+# Vite's dev origins — the local frontend this API serves during development. Vite lands on 5173
+# by default but falls back to 5174 when 5173 is taken, so both ports (and their 127.0.0.1
+# equivalents) are allowed. Dev-only and explicit — never a wildcard '*'.
+DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5174",
+)
 
 
 @dataclass(frozen=True)

@@ -39,6 +39,12 @@ npm run dev
 Then open the console, load case **700001**, and the Overview + detail pages populate from the live
 API. The API base is `http://localhost:8000`.
 
+The frontend dev server may land on **5173 or 5174** — Vite bumps to 5174 when 5173 is already in
+use. **Both ports are allowed by the API's dev CORS** (along with their `127.0.0.1` variants), so the
+console reaches the API on whichever one Vite picks — no browser-security workaround is needed. This
+is a dev-only allow-list, explicit and never a wildcard `*` (see `API_CORS_ORIGINS` in `.env` /
+`DEFAULT_CORS_ORIGINS` in [`modules/api/config.py`](modules/api/config.py)).
+
 ---
 
 ## Why these steps exist (don't skip 3)
