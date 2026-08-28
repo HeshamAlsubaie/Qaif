@@ -69,6 +69,15 @@ class RelationshipType(StrEnum):
     # then be undone. Always probabilistic (carries a confidence), with method_description="name
     # match across sources" and limitations noting a human must confirm/reject it.
     SAME_AS = "SAME_AS"
+    # A CORRELATION-LAYER inference edge, never emitted by an ingestion/analysis module: the
+    # attribution engine (correlation.attribution, Prompt 4.3) links two entities it infers are
+    # PROBABLY related from converging structural/temporal signals (a shared strong-identity
+    # entity, a SAME_AS proximity, timeline co-occurrence, shared evidence). ALWAYS probabilistic
+    # (tier=probabilistic, never confirmed) and machine-inferred: it carries its confidence,
+    # signals, and an awaits-human-review marker (R6). It is deliberately queryably separate from
+    # confirmed edges — a confirmed-only query excludes every CORRELATED_WITH — and a human
+    # promotes or rejects it; this module has no promotion path and writes nothing confirmed.
+    CORRELATED_WITH = "CORRELATED_WITH"
 
 
 class Relationship(BaseModel):
