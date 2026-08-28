@@ -1,0 +1,103 @@
+"""The ASGI application factory: wire config, session factories, CORS, and error handling.
+
+:func:`create_app` is the composition root. It builds a read session factory (SELECT-only path)
+and a write session factory (the single review endpoint) from config — or accepts injected
+factories, which the tests use to bind to a rolled-back transaction. It mounts the routes, installs
+the local-frontend CORS policy, maps the API's typed errors to clean status codes (404/422 and a
+generic, non-leaking 500), and — crucially — asserts at construction that EXACTLY ONE state-changing
+route exists (the R6 review). If a future edit adds a second write route, the app refuses to build.
+"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from core.db.session import engine_from_url, session_factory
+
+from .config import ApiConfig
+from .correlations import CorrelationSource, NullCorrelationSource
+from .errors import (
+    ApproverRequiredError,
+    CaseNotFoundError,
+    ReadOnlyViolationError,
+    SuggestionNotFoundError,
+)
+from .inventory import assert_single_write_route
+from .routes import router
+
+_TITLE = "QAIF Case API"
+_VERSION = "1.0.0"
+_DESCRIPTION = (
+    "Layer-6 read-only API over an assembled forensic case. Read-only except a single audited "
+    "endpoint that records a human's review decision on an AI suggestion (R6)."
+)
+
+
+def _install_error_handlers(app: FastAPI) -> None:
+    async def not_found(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    async def unprocessable(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    async def internal(request: Request, exc: Exception) -> JSONResponse:
+        # Never leak internals: a bug — including a read-path write attempt — is a generic 500.
+        return JSONResponse(status_code=500, content={"detail": "internal server error"})
+
+    app.add_exception_handler(CaseNotFoundError, not_found)
+    app.add_exception_handler(SuggestionNotFoundError, not_found)
+    app.add_exception_handler(ApproverRequiredError, unprocessable)
+    app.add_exception_handler(ReadOnlyViolationError, internal)
+    app.add_exception_handler(Exception, internal)
+
+
+def create_app(
+    *,
+    config: ApiConfig | None = None,
+    read_session_factory: object | None = None,
+    write_session_factory: object | None = None,
+    correlation_source: CorrelationSource | None = None,
+) -> FastAPI:
+    """Build the ASGI app. Injected factories/source override those derived from ``config``.
+
+    ``config`` defaults to :meth:`ApiConfig.from_env`. Session factories are built from the config's
+    read/write database URLs when not injected; when a URL is absent and no factory is injected, the
+    corresponding ``app.state`` slot is left ``None`` (valid for tests that override the session
+    dependencies, invalid to actually serve that path).
+    """
+    config = config or ApiConfig.from_env()
+
+    app = FastAPI(title=_TITLE, version=_VERSION, description=_DESCRIPTION)
+    app.state.config = config
+    app.state.read_session_factory = read_session_factory or _factory_or_none(
+        config.read_database_url
+    )
+    app.state.write_session_factory = write_session_factory or _factory_or_none(
+        config.write_database_url
+    )
+    app.state.correlation_source = correlation_source or NullCorrelationSource()
+
+    if config.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(config.cors_origins),
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["*"],
+        )
+
+    _install_error_handlers(app)
+    app.include_router(router)
+
+    # The whole contract in one line: build fails if a second write route ever appears.
+    assert_single_write_route(app)
+    return app
+
+
+def _factory_or_none(url: str | None) -> object | None:
+    """A committing session factory for *url*, or ``None`` when no URL is configured."""
+    if not url:
+        return None
+    return session_factory(engine_from_url(url))

@@ -1,0 +1,58 @@
+"""Configuration for the Layer-6 read-only API (``modules.api``) — env only (R7).
+
+Nothing here carries a secret value: connection strings and the approver-identity fallback are
+read from the environment, never hardcoded. Two database URLs are kept deliberately distinct:
+
+* ``read_database_url`` — the SELECT-only read path (all read endpoints). Defaults to the
+  application URL when a dedicated read URL is not provided.
+* ``write_database_url`` — the ONE write endpoint (suggestion review): it must ``UPDATE`` a
+  suggestion's status and ``INSERT`` one audit row, so it uses the application role.
+
+``approver_identity`` is the FALLBACK source of the R6 approver used only when a review request
+omits an explicit ``approver``. It exists so that, before real auth, a review is still attributable
+(R10); when JWT auth lands, the identity comes from the authenticated session and this default is
+unused — only the *source* changes, never the recorded data.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+# Vite's default dev origin — the local frontend this API serves during development.
+DEFAULT_CORS_ORIGINS: tuple[str, ...] = ("http://localhost:5173",)
+
+
+@dataclass(frozen=True)
+class ApiConfig:
+    """Runtime configuration for the read-only API.
+
+    * ``read_database_url`` / ``write_database_url`` — the two DB connections (read vs the single
+      write). Either may be ``None`` when the app is wired with injected session factories (tests).
+    * ``cors_origins`` — allowed browser origins for the local frontend.
+    * ``approver_identity`` — the fallback approver id used when a review omits one (R6/R10).
+    """
+
+    read_database_url: str | None = None
+    write_database_url: str | None = None
+    cors_origins: tuple[str, ...] = field(default_factory=lambda: DEFAULT_CORS_ORIGINS)
+    approver_identity: str | None = None
+
+    @classmethod
+    def from_env(cls) -> ApiConfig:
+        """Build config from the environment (R7).
+
+        The write path uses ``APP_DATABASE_URL`` (the least-privilege ``qaif_app`` role); the read
+        path uses ``API_READ_DATABASE_URL`` if set, else the same application URL. Both are read
+        verbatim — no credential is ever synthesized here.
+        """
+        app_url = os.environ.get("APP_DATABASE_URL")
+        read_url = os.environ.get("API_READ_DATABASE_URL") or app_url
+        raw_origins = os.environ.get("API_CORS_ORIGINS", "")
+        origins = tuple(o.strip() for o in raw_origins.split(",") if o.strip())
+        return cls(
+            read_database_url=read_url,
+            write_database_url=app_url,
+            cors_origins=origins or DEFAULT_CORS_ORIGINS,
+            approver_identity=(os.environ.get("API_APPROVER_IDENTITY") or "").strip() or None,
+        )

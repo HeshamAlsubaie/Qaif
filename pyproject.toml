@@ -34,6 +34,7 @@ dev = [
     "ruff>=0.6",
     "detect-secrets>=1.5",
     "pre-commit>=3.8",
+    "httpx>=0.27",  # Starlette/FastAPI TestClient transport (modules.api tests)
 ]
 # Optional native dependency for real YARA scanning (modules.ingestion.ioc). The
 # module imports it lazily and injects a scanner in tests, so it is not required
@@ -93,6 +94,7 @@ packages = [
     "modules.correlation.attribution",
     "modules.agent",
     "modules.report",
+    "modules.api",
     "correlation",
     "agent",
     "api",
@@ -127,6 +129,17 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 # Tests need not carry full type annotations (mypy does not type-check them).
 "tests/**" = ["ANN"]
+"modules/api/tests/**" = ["ANN"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency-injection idiom puts `Depends(...)`/`Path(...)` etc. in parameter defaults
+# by design; these are the framework's declarative markers, not mutable-default bugs (B008).
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Body",
+]
 
 [tool.ruff.format]
 line-ending = "lf"   # §10: LF only — Windows target must not corrupt files
@@ -193,6 +206,7 @@ testpaths = [
     "modules/correlation/attribution/tests",
     "modules/agent/tests",
     "modules/report/tests",
+    "modules/api/tests",
 ]
 addopts = "--cov=core --cov=modules --cov=correlation --cov=agent --cov=api --cov-report=term-missing --strict-markers -m 'not integration'"
 markers = [

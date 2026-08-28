@@ -1,0 +1,269 @@
+"""Pydantic response/request models — the stable, typed contract the frontend consumes.
+
+These models are the API's public surface (and its OpenAPI schema). Two invariants are baked into
+the *shape* here, not just the runtime code:
+
+* **R4 tier separation.** ``GraphNode``/``GraphEdge``/``TimelineEvent`` each carry an explicit
+  ``tier`` field, and ``FindingsResponse`` splits confirmed and probabilistic into DISTINCT lists.
+  There is no combined findings list, so a confirmed-only consumer can filter cleanly and a
+  probabilistic item can never masquerade as confirmed.
+* **R6 AI isolation.** ``SuggestionResponse`` is its own resource, flagged ``ai_generated`` /
+  ``unverified`` and carrying review ``status`` — suggestions never appear in ``FindingsResponse``.
+
+The one write model, :class:`ReviewRequest`, records a human's decision on a suggestion; its
+``decision`` is a closed enum (approved|rejected), so a malformed body is a 422, never a 500.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Tier = Literal["confirmed", "probabilistic"]
+ReviewDecision = Literal["approved", "rejected"]
+
+
+class _Model(BaseModel):
+    """Base: forbid unknown fields so the contract stays explicit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+# -- health -----------------------------------------------------------------
+
+
+class HealthResponse(_Model):
+    status: Literal["ok"] = "ok"
+
+
+# -- case header ------------------------------------------------------------
+
+
+class CaseCounts(_Model):
+    evidence: int
+    entities: int
+    relationships: int
+    confirmed_findings: int
+    probabilistic_findings: int
+    ai_suggestions: int
+
+
+class CaseSummaryResponse(_Model):
+    case_id: int
+    case_number: str
+    title: str
+    status: str
+    classification: str
+    opened_at: datetime
+    opened_by: str
+    closed_at: datetime | None
+    counts: CaseCounts
+
+
+# -- graph ------------------------------------------------------------------
+
+
+class GraphNode(_Model):
+    """An entity as a graph node. ``tier`` keeps confirmed vs probabilistic explicit (R4)."""
+
+    entity_id: int
+    entity_type: str
+    value: str
+    normalized_value: str
+    tier: Tier
+    cited_evidence_ids: list[int]
+
+
+class GraphEdge(_Model):
+    """A relationship as a directed edge, carrying its tier and mandatory evidence back-ref."""
+
+    relationship_id: int
+    rel_type: str
+    source_entity_id: int
+    target_entity_id: int
+    tier: Tier
+    evidence_id: int
+    confidence: float | None
+
+
+class GraphResponse(_Model):
+    case_id: int
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+
+
+# -- timeline ---------------------------------------------------------------
+
+
+class TimelineEventResponse(_Model):
+    event_key: str
+    utc: datetime
+    original_tz: str | None
+    original_local: str
+    tz_assumed: bool
+    precision: str
+    source_module: str
+    event_kind: str
+    entity_ids: list[int]
+    has_linked_entity: bool
+
+
+class TimelineAmbiguityResponse(_Model):
+    """A surfaced timing ambiguity — shown, never stripped (assumed-tz/overlap/skew/tie)."""
+
+    kind: str
+    summary: str
+    confidence: float
+    method_description: str
+    limitations: str
+    event_keys: list[str]
+    entity_ids: list[int]
+
+
+class TimelineResponse(_Model):
+    case_id: int
+    summary: str | None
+    events: list[TimelineEventResponse]
+    ambiguities: list[TimelineAmbiguityResponse]
+
+
+# -- evidence ---------------------------------------------------------------
+
+
+class CustodyEntryResponse(_Model):
+    sequence: int
+    action: str
+    actor: str
+    recorded_at: datetime
+    details: str | None
+    prev_hash: str
+    entry_hash: str
+
+
+class EvidenceItemResponse(_Model):
+    evidence_id: int
+    original_filename: str
+    evidence_type: str
+    sha256: str
+    size_bytes: int
+    source: str | None
+    acquired_at: datetime
+    acquired_at_original_tz: str
+    acquired_by: str
+    storage_version_id: str | None
+    custody_verified: bool
+    custody_error: str | None
+    custody_chain: list[CustodyEntryResponse]
+
+
+class EvidenceResponse(_Model):
+    case_id: int
+    evidence: list[EvidenceItemResponse]
+
+
+# -- findings ---------------------------------------------------------------
+
+
+class FindingResponse(_Model):
+    """A finding. Probabilistic-only fields are ``None`` on confirmed findings (R4)."""
+
+    finding_id: int
+    module_id: str
+    severity: str
+    title: str
+    description: str
+    observed_at: datetime
+    observed_at_original_tz: str
+    cited_evidence_ids: list[int]
+    confidence: float | None
+    method_description: str | None
+    limitations: str | None
+
+
+class FindingsResponse(_Model):
+    """Confirmed and probabilistic in DISTINCT lists — never merged (R4)."""
+
+    case_id: int
+    confirmed: list[FindingResponse]
+    probabilistic: list[FindingResponse]
+
+
+# -- correlations (4.3) -----------------------------------------------------
+
+
+class CorrelationResponse(_Model):
+    """One probable link (always probabilistic, awaiting human review) with its signals."""
+
+    source_key: str
+    target_key: str
+    source_entity: str
+    target_entity: str
+    signal_kinds: list[str]
+    independent_signal_count: int
+    single_signal: bool
+    confidence: float
+    cited_evidence_ids: list[int]
+
+
+class CorrelationsResponse(_Model):
+    case_id: int
+    tier: Literal["probabilistic"] = "probabilistic"
+    awaiting_human_review: bool = True
+    note: str
+    correlations: list[CorrelationResponse]
+
+
+# -- ai suggestions (R6) ----------------------------------------------------
+
+
+class SuggestionResponse(_Model):
+    """An ``ai_suggestions`` row, flagged AI-generated + unverified; ``status`` records review."""
+
+    suggestion_id: int
+    provider: str
+    model_name: str
+    output_text: str
+    reasoning: str
+    output_type: str
+    ai_generated: Literal[True] = True
+    unverified: bool
+    awaiting_review: bool
+    status: str
+    reviewed_by: str | None
+    reviewed_at: datetime | None
+    cited_evidence_ids: list[int]
+
+
+class SuggestionsResponse(_Model):
+    case_id: int
+    notice: str
+    items: list[SuggestionResponse]
+
+
+# -- the one write: review --------------------------------------------------
+
+
+class ReviewRequest(_Model):
+    """A human review decision on one suggestion (R6). ``approver`` may fall back to config."""
+
+    decision: ReviewDecision
+    approver: str | None = Field(
+        default=None,
+        description="Approver identity; falls back to the server's configured identity if omitted.",
+    )
+    note: str | None = None
+
+
+class ReviewResponse(_Model):
+    """The recorded outcome: the suggestion's new status + who/when, and whether it changed."""
+
+    suggestion_id: int
+    case_id: int
+    decision: ReviewDecision
+    status: str
+    reviewed_by: str
+    reviewed_at: datetime
+    changed: bool
+    audit_recorded: bool

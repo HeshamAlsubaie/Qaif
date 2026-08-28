@@ -1,0 +1,324 @@
+"""Pure serializers: assembled DTOs → the API's Pydantic contract (no database access).
+
+Every function here takes a database-free DTO (a :class:`~modules.report.models.CaseData`, a
+:class:`~modules.correlation.timeline.models.TimelineResult`, or the correlation views) and returns
+a response model. Tier separation is preserved verbatim — a probabilistic item never lands in a
+confirmed list — and AI suggestions are serialized as their own resource, flagged unverified (R6).
+
+It also converts the Layer-4 outputs into the report module's injection DTOs, so ``/report`` can
+render the canonical 6.1 document over the SAME timeline/correlation data the other endpoints show.
+"""
+
+from __future__ import annotations
+
+from modules.correlation.timeline import FINDING_SUMMARY, TimelineResult
+from modules.report import (
+    CaseData,
+    CorrelationItem,
+    TimelineEventItem,
+)
+from modules.report import (
+    TimelineAmbiguity as ReportTimelineAmbiguity,
+)
+
+from .correlations import CorrelationView
+from .schemas import (
+    CaseCounts,
+    CaseSummaryResponse,
+    CorrelationResponse,
+    CorrelationsResponse,
+    CustodyEntryResponse,
+    EvidenceItemResponse,
+    EvidenceResponse,
+    FindingResponse,
+    FindingsResponse,
+    GraphEdge,
+    GraphNode,
+    GraphResponse,
+    SuggestionResponse,
+    SuggestionsResponse,
+    TimelineAmbiguityResponse,
+    TimelineEventResponse,
+    TimelineResponse,
+)
+
+_SUGGESTIONS_NOTICE = (
+    "AI-GENERATED and UNVERIFIED — advisory leads awaiting human review. NOT EVIDENCE. "
+    "A suggestion enters the case only after explicit human approval (R6)."
+)
+
+
+# -- case header ------------------------------------------------------------
+
+
+def case_summary(data: CaseData) -> CaseSummaryResponse:
+    """Case header plus a count of each section (a cheap dashboard summary)."""
+    info = data.case
+    return CaseSummaryResponse(
+        case_id=info.case_id,
+        case_number=info.case_number,
+        title=info.title,
+        status=info.status,
+        classification=info.classification,
+        opened_at=info.opened_at,
+        opened_by=info.opened_by,
+        closed_at=info.closed_at,
+        counts=CaseCounts(
+            evidence=len(data.evidence),
+            entities=len(data.entities),
+            relationships=len(data.relationships),
+            confirmed_findings=len(data.confirmed_findings),
+            probabilistic_findings=len(data.probabilistic_findings),
+            ai_suggestions=len(data.ai_suggestions),
+        ),
+    )
+
+
+# -- graph ------------------------------------------------------------------
+
+
+def graph(data: CaseData) -> GraphResponse:
+    """Entities → nodes and relationships → edges, EACH carrying its tier (R4)."""
+    nodes = [
+        GraphNode(
+            entity_id=e.entity_id,
+            entity_type=e.entity_type,
+            value=e.value,
+            normalized_value=e.normalized_value,
+            tier=e.tier,  # type: ignore[arg-type]
+            cited_evidence_ids=list(e.cited_evidence_ids),
+        )
+        for e in data.entities
+    ]
+    edges = [
+        GraphEdge(
+            relationship_id=r.relationship_id,
+            rel_type=r.rel_type,
+            source_entity_id=r.source_entity_id,
+            target_entity_id=r.target_entity_id,
+            tier=r.tier,  # type: ignore[arg-type]
+            evidence_id=r.evidence_id,
+            confidence=r.confidence,
+        )
+        for r in data.relationships
+    ]
+    return GraphResponse(case_id=data.case.case_id, nodes=nodes, edges=edges)
+
+
+# -- evidence ---------------------------------------------------------------
+
+
+def evidence(data: CaseData) -> EvidenceResponse:
+    """Evidence manifest: SHA-256 (R2) + the ordered, verified custody chain (R3)."""
+    items = [
+        EvidenceItemResponse(
+            evidence_id=ev.evidence_id,
+            original_filename=ev.original_filename,
+            evidence_type=ev.evidence_type,
+            sha256=ev.sha256,
+            size_bytes=ev.size_bytes,
+            source=ev.source,
+            acquired_at=ev.acquired_at,
+            acquired_at_original_tz=ev.acquired_at_original_tz,
+            acquired_by=ev.acquired_by,
+            storage_version_id=ev.storage_version_id,
+            custody_verified=ev.custody_verified,
+            custody_error=ev.custody_error,
+            custody_chain=[
+                CustodyEntryResponse(
+                    sequence=c.sequence,
+                    action=c.action,
+                    actor=c.actor,
+                    recorded_at=c.recorded_at,
+                    details=c.details,
+                    prev_hash=c.prev_hash,
+                    entry_hash=c.entry_hash,
+                )
+                for c in ev.custody_chain
+            ],
+        )
+        for ev in data.evidence
+    ]
+    return EvidenceResponse(case_id=data.case.case_id, evidence=items)
+
+
+# -- findings ---------------------------------------------------------------
+
+
+def _finding(f: object) -> FindingResponse:
+    # f is a modules.report.models.FindingItem — kept structural to avoid a type import here.
+    return FindingResponse(
+        finding_id=f.finding_id,  # type: ignore[attr-defined]
+        module_id=f.module_id,  # type: ignore[attr-defined]
+        severity=f.severity,  # type: ignore[attr-defined]
+        title=f.title,  # type: ignore[attr-defined]
+        description=f.description,  # type: ignore[attr-defined]
+        observed_at=f.observed_at,  # type: ignore[attr-defined]
+        observed_at_original_tz=f.observed_at_original_tz,  # type: ignore[attr-defined]
+        cited_evidence_ids=list(f.cited_evidence_ids),  # type: ignore[attr-defined]
+        confidence=f.confidence,  # type: ignore[attr-defined]
+        method_description=f.method_description,  # type: ignore[attr-defined]
+        limitations=f.limitations,  # type: ignore[attr-defined]
+    )
+
+
+def findings(data: CaseData) -> FindingsResponse:
+    """Confirmed and probabilistic findings in SEPARATE lists — never merged (R4)."""
+    return FindingsResponse(
+        case_id=data.case.case_id,
+        confirmed=[_finding(f) for f in data.confirmed_findings],
+        probabilistic=[_finding(f) for f in data.probabilistic_findings],
+    )
+
+
+# -- suggestions (R6) -------------------------------------------------------
+
+
+def suggestions(data: CaseData) -> SuggestionsResponse:
+    """AI suggestions as their own resource, each flagged AI-generated + unverified (R6)."""
+    items = [
+        SuggestionResponse(
+            suggestion_id=s.suggestion_id,
+            provider=s.provider,
+            model_name=s.model_name,
+            output_text=s.output_text,
+            reasoning=s.reasoning,
+            output_type=s.output_type,
+            unverified=True,
+            awaiting_review=(s.status == "pending"),
+            status=s.status,
+            reviewed_by=s.reviewed_by,
+            reviewed_at=s.reviewed_at,
+            cited_evidence_ids=list(s.cited_evidence_ids),
+        )
+        for s in data.ai_suggestions
+    ]
+    return SuggestionsResponse(case_id=data.case.case_id, notice=_SUGGESTIONS_NOTICE, items=items)
+
+
+# -- timeline ---------------------------------------------------------------
+
+
+def timeline(result: TimelineResult) -> TimelineResponse:
+    """Reconciled events + their ambiguity findings, kept intact (assumed-tz/overlap/skew/tie)."""
+    events = [
+        TimelineEventResponse(
+            event_key=ev.event_key,
+            utc=ev.utc,
+            original_tz=ev.original_tz,
+            original_local=ev.original_local,
+            tz_assumed=ev.tz_assumed,
+            precision=ev.precision,
+            source_module=ev.source_module,
+            event_kind=ev.event_kind,
+            entity_ids=list(ev.entity_ids),
+            has_linked_entity=ev.has_linked_entity,
+        )
+        for ev in result.events
+    ]
+    ambiguities = [
+        TimelineAmbiguityResponse(
+            kind=f.kind,
+            summary=f.summary,
+            confidence=f.confidence if f.confidence is not None else 0.0,
+            method_description=f.method_description,
+            limitations=f.limitations,
+            event_keys=list(f.event_keys),
+            entity_ids=list(f.entity_ids),
+        )
+        for f in result.probabilistic_findings
+    ]
+    summaries = [f.summary for f in result.findings if f.kind == FINDING_SUMMARY]
+    return TimelineResponse(
+        case_id=result.case_id,
+        summary=summaries[0] if summaries else None,
+        events=events,
+        ambiguities=ambiguities,
+    )
+
+
+# -- correlations (4.3) -----------------------------------------------------
+
+
+def correlations(
+    case_id: int, views: tuple[CorrelationView, ...], note: str
+) -> CorrelationsResponse:
+    """Probabilistic-only correlations with convergence confidence + signals."""
+    return CorrelationsResponse(
+        case_id=case_id,
+        note=note,
+        correlations=[
+            CorrelationResponse(
+                source_key=v.source_key,
+                target_key=v.target_key,
+                source_entity=v.source_entity,
+                target_entity=v.target_entity,
+                signal_kinds=list(v.signal_kinds),
+                independent_signal_count=v.independent_signal_count,
+                single_signal=v.single_signal,
+                confidence=v.confidence,
+                cited_evidence_ids=list(v.cited_evidence_ids),
+            )
+            for v in views
+        ],
+    )
+
+
+# -- report injection DTOs (Layer-4 → report.case) --------------------------
+
+
+def timeline_report_items(
+    result: TimelineResult,
+) -> tuple[tuple[TimelineEventItem, ...], tuple[ReportTimelineAmbiguity, ...], str | None]:
+    """Convert a :class:`TimelineResult` into the report module's injection DTOs.
+
+    Per-event evidence grounding is not part of the timeline model, so ``cited_evidence_ids`` is
+    left empty here (the report derives evidence grounding from relationships elsewhere).
+    """
+    events = tuple(
+        TimelineEventItem(
+            event_key=ev.event_key,
+            utc=ev.utc,
+            original_tz=ev.original_tz,
+            original_local=ev.original_local,
+            tz_assumed=ev.tz_assumed,
+            precision=ev.precision,
+            source_module=ev.source_module,
+            event_kind=ev.event_kind,
+            entity_ids=ev.entity_ids,
+            cited_evidence_ids=(),
+        )
+        for ev in result.events
+    )
+    ambiguities = tuple(
+        ReportTimelineAmbiguity(
+            kind=f.kind,
+            summary=f.summary,
+            confidence=f.confidence if f.confidence is not None else 0.0,
+            event_keys=f.event_keys,
+            entity_ids=f.entity_ids,
+        )
+        for f in result.probabilistic_findings
+    )
+    summaries = [f.summary for f in result.findings if f.kind == FINDING_SUMMARY]
+    return events, ambiguities, (summaries[0] if summaries else None)
+
+
+def correlation_report_items(
+    views: tuple[CorrelationView, ...],
+) -> tuple[CorrelationItem, ...]:
+    """Convert correlation views into the report module's :class:`CorrelationItem` DTOs."""
+    return tuple(
+        CorrelationItem(
+            source_key=v.source_key,
+            target_key=v.target_key,
+            source_entity=v.source_entity,
+            target_entity=v.target_entity,
+            signal_kinds=v.signal_kinds,
+            independent_signal_count=v.independent_signal_count,
+            single_signal=v.single_signal,
+            confidence=v.confidence,
+            cited_evidence_ids=v.cited_evidence_ids,
+        )
+        for v in views
+    )
