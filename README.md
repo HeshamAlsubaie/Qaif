@@ -14,8 +14,9 @@ separated from confirmed evidence.
 
 > **This project is developed with AI assistance using [Claude Code](https://claude.com/claude-code).**
 
-This repository currently contains **only the project skeleton** — directory
-layout, tooling, and orchestration. No modules, models, or endpoints exist yet.
+To bring the whole system up (data services → migrations → role provisioning →
+seed → API on port **8000** → frontend), follow the exact ordered commands in
+[`RUNNING.md`](RUNNING.md).
 
 ## Requirements
 
@@ -51,6 +52,25 @@ Bring up the heavier stack (adds neo4j + celery workers) only when needed:
 ```sh
 docker compose --profile full up -d
 ```
+
+## Running the stack (API on :8000)
+
+The API always serves on the **canonical port 8000** (hardcoded in
+`scripts/serve_api.py`) so it never drifts. After the data services are up and
+migrated, the ordered bring-up is:
+
+```sh
+make migrate          # alembic upgrade head (owner connection)
+make provision-roles  # enable LOGIN for qaif_app/qaif_agent from .env (dev bootstrap)
+make seed             # seed the demo case (id 700001)
+make serve-api        # serve the read-only API on 127.0.0.1:8000
+```
+
+`make provision-roles` is not optional on a fresh database: migrations create the
+least-privilege roles `NOLOGIN`, so the API cannot connect until their login is
+provisioned. The frontend's `VITE_API_BASE_URL` must be `http://localhost:8000`.
+Full ordered instructions (including `docker compose`) are in
+[`RUNNING.md`](RUNNING.md).
 
 ## Deployment: Windows + Docker Desktop
 

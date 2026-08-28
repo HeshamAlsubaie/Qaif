@@ -112,10 +112,11 @@ services:
       - path: .env
         required: false
     ports:
-      # Host port is configurable. Container always listens on 8000; set
-      # API_HOST_PORT in .env. Fallback is 8420 — 8000/8080/8090 are in use or
-      # high-collision on the dev host.
-      - "127.0.0.1:${API_HOST_PORT:-8420}:8000"
+      # The API is served on the CANONICAL port 8000 (see RUNNING.md / make serve-api),
+      # so backend, docs, and the frontend's VITE_API_BASE_URL all agree. The container
+      # listens on 8000; the host publish defaults to 8000 too. Override API_HOST_PORT in
+      # .env only if 8000 is already occupied on your host.
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy

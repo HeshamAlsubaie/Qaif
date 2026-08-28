@@ -24,6 +24,7 @@ dependencies = [
     "idna>=3.7",  # IDNA2008/UTS-46 domain encoding; stdlib idna codec is IDNA2003
     "psycopg[binary]>=3.2",  # PostgreSQL driver for SQLAlchemy 2 / Alembic (psycopg3)
     "pyyaml>=6.0",  # Sigma-rule parsing (modules.ingestion.cti)
+    "uvicorn>=0.30",  # ASGI server for the Layer-6 API (scripts.serve_api / make serve-api)
 ]
 
 [project.optional-dependencies]

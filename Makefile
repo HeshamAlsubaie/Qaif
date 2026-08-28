@@ -7,7 +7,8 @@ BIN  := $(VENV)/bin
 PY   := $(BIN)/python
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint type test format hooks secrets-baseline clean
+.PHONY: help install lint type test format hooks secrets-baseline clean \
+        serve-api migrate provision-roles seed
 
 help:
 	@echo "QAIF make targets:"
@@ -19,6 +20,11 @@ help:
 	@echo "  make hooks            install the pre-commit git hook"
 	@echo "  make secrets-baseline (re)generate .secrets.baseline"
 	@echo "  make clean            remove caches and build artifacts"
+	@echo "  --- running the stack (see RUNNING.md) ---"
+	@echo "  make migrate          alembic upgrade head (owner connection)"
+	@echo "  make provision-roles  enable LOGIN for qaif_app/qaif_agent from .env (dev bootstrap)"
+	@echo "  make seed             seed the demo case (id 700001)"
+	@echo "  make serve-api        serve the read-only API on the CANONICAL port 8000"
 
 install:
 	pyenv exec python -m venv $(VENV)
@@ -48,3 +54,21 @@ secrets-baseline:
 clean:
 	rm -rf .mypy_cache .ruff_cache .pytest_cache htmlcov .coverage
 	find . -type d -name __pycache__ -exec rm -rf {} +
+
+# --- Running the stack -------------------------------------------------------
+# Each entrypoint loads the local .env itself (scripts/_env.py), so these
+# targets are self-contained and portable (pure Python; no bash/GNU assumptions).
+
+migrate:
+	$(PY) -m scripts.migrate
+
+provision-roles:
+	$(PY) -m scripts.provision_roles
+
+seed:
+	$(PY) -m scripts.seed_case
+
+# The API always serves on the canonical port 8000 (hardcoded in scripts/serve_api.py),
+# so the port never drifts between backend, docs, and the frontend's VITE_API_BASE_URL.
+serve-api:
+	$(PY) -m scripts.serve_api
