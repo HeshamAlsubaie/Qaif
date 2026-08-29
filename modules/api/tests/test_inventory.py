@@ -40,7 +40,7 @@ def test_every_other_route_is_a_read() -> None:
             assert r.path == "/lookup"
             assert r.methods == ("POST",)
             assert r.read_only_query is True
-    # The nine documented reads (health + 8 case resources) are all present.
+    # The documented reads (health + 8 case resources + cross-case /search) are all present.
     paths = {r.path for r in reads}
     for expected in (
         "/healthz",
@@ -52,6 +52,7 @@ def test_every_other_route_is_a_read() -> None:
         "/cases/{case_id}/correlations",
         "/cases/{case_id}/suggestions",
         "/cases/{case_id}/report",
+        "/search",
     ):
         assert expected in paths
 

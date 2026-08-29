@@ -1,10 +1,11 @@
-"""HTTP routes: nine SELECT-only reads + the ONE audited write (R6 suggestion review).
+"""HTTP routes: SELECT-only reads (nine case reads + cross-case ``/search``), one marked read-only
+external query (``/lookup``), and the ONE audited write (R6 suggestion review).
 
 Handlers are deliberately thin — they resolve dependencies, call the service layer, and serialize.
-Every read handler depends on the guarded read session (:func:`read_session_dependency`); ONLY the
-review handler depends on the write session. Typed domain errors raised here (case/suggestion not
-found, approver required) are mapped to clean status codes by the app's exception handlers, so no
-handler constructs a 500.
+Every case-read and the search handler depend on the guarded read session
+(:func:`read_session_dependency`); ONLY the review handler depends on the write session. Typed
+domain errors raised here (case/suggestion not found, approver required) are mapped to clean status
+codes by the app's exception handlers, so no handler constructs a 500.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
@@ -35,6 +36,7 @@ from .schemas import (
     LookupResponse,
     ReviewRequest,
     ReviewResponse,
+    SearchResponse,
     SuggestionsResponse,
     TimelineResponse,
 )
@@ -231,3 +233,34 @@ def lookup_indicator(
     """
     result = dispatcher.lookup(body.indicator, type_override=body.type_override)
     return LookupResponse.model_validate(result.to_dict())
+
+
+@router.get("/search", response_model=SearchResponse, tags=["search"])
+def search_cases(
+    q: str = Query(min_length=2, max_length=256, description="Literal substring to search for."),
+    limit: int = Query(default=50, ge=1, le=200, description="Max hits PER group."),
+    case_id: int | None = Query(default=None, description="Optional: narrow to a single case."),
+    session: Session = Depends(read_session_dependency),
+) -> SearchResponse:
+    """Cross-case, SELECT-only search over case data — confirmed/probabilistic findings kept apart.
+
+    A GET read (so it does NOT count toward the single-write-route budget — verb-classified by
+    ``inventory``, no opt-out needed). Matching is case-insensitive LITERAL substring across case,
+    evidence, entity, and BOTH finding tables; a literal ``%`` matches only ``%`` (metacharacters
+    are escaped), never everything. Confirmed and probabilistic findings are returned in DISTINCT
+    lists (R4); ``ai_suggestions`` are excluded (they stay in their own R6 resource). Every row
+    carries UTC + its original-tz companion (R8). Optional ``case_id`` narrows to one case.
+
+    DECISION — log exposure: because this is a GET, the search term ``q`` appears in server access
+    logs, proxy logs, and browser history (unlike a POST body). This is ACCEPTED at the current lab
+    scale as a deployment consideration; a hardened deployment that treats search terms as sensitive
+    should scrub query strings from access logs (or switch this route to a marked read-only POST).
+
+    DECISION — not audited (R10): this endpoint writes NOTHING and is deliberately NOT audited. R10
+    records state-CHANGING actions, and a read changes no state; moreover, writing an audit row per
+    search would itself be a write and would break the API's single-write-route invariant. If
+    insider-threat "who searched for what" logging is ever required, that is a separate access-log
+    concern — NOT an R10 forensic-integrity record — and must not be added here.
+    """
+    result = service.search_cases(session, q, limit=limit, case_id=case_id)
+    return serialize.search(result)

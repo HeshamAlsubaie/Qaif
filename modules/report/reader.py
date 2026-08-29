@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from core.audit.models import AuditLog
 from core.cases.models import Case
+from core.contracts import tier_for_confidence
 from core.db.models import (
     AiSuggestion,
     Entity,
@@ -210,7 +211,7 @@ class CaseReader:
                 value=row.value,
                 normalized_value=row.normalized_value,
                 # An entity carrying a confidence is a probabilistic assertion; otherwise confirmed.
-                tier="probabilistic" if row.confidence is not None else "confirmed",
+                tier=tier_for_confidence(row.confidence),
                 cited_evidence_ids=tuple(sorted(entity_evidence.get(row.id, set()))),
             )
             for row in rows
@@ -228,7 +229,7 @@ class CaseReader:
                 rel_type=row.rel_type,
                 source_entity_id=row.source_entity_id,
                 target_entity_id=row.target_entity_id,
-                tier="probabilistic" if row.confidence is not None else "confirmed",
+                tier=tier_for_confidence(row.confidence),
                 evidence_id=row.evidence_id,
                 confidence=row.confidence,
             )

@@ -325,3 +325,99 @@ class LookupResponse(_Model):
     note: str | None = None
     elapsed_ms: float = 0.0
     results: list[LookupSourceResult] = Field(default_factory=list)
+
+
+# -- case search (cross-case, SELECT-only read) -----------------------------
+
+
+class SearchCaseHit(_Model):
+    """A case-header match. Cases are platform bookkeeping, so their timestamps carry no
+    original-tz companion (R8 provenance is for INGESTED data, not platform clocks)."""
+
+    case_id: int
+    case_number: str
+    title: str
+    classification: str
+    status: str
+    opened_at: datetime
+    closed_at: datetime | None
+
+
+class SearchEvidenceHit(_Model):
+    """An evidence match (a confirmed custody record — carries no tier). ``acquired_at`` +
+    its original-tz companion travel together (R8)."""
+
+    case_id: int
+    evidence_id: int
+    original_filename: str
+    evidence_type: str
+    sha256: str
+    source_description: str | None
+    acquired_at: datetime
+    acquired_at_original_tz: str
+
+
+class SearchEntityHit(_Model):
+    """An entity match. ``tier`` is derived from confidence by the ONE shared rule
+    (``core.contracts.tier_for_confidence``), so the frontend badges it without inferring (R4).
+    Both first/last-seen instants carry their original-tz companion (R8)."""
+
+    case_id: int
+    entity_id: int
+    entity_type: str
+    value: str
+    normalized_value: str
+    tier: Tier
+    confidence: float | None
+    first_seen: datetime
+    first_seen_original_tz: str
+    last_seen: datetime
+    last_seen_original_tz: str
+
+
+class SearchFindingHit(_Model):
+    """A finding match. ``tier`` is structural: confirmed findings and probabilistic findings live
+    in SEPARATE response arrays (see :class:`SearchResponse`) and are never merged (R4). The
+    probabilistic-only fields are ``None`` on a confirmed hit. ``observed_at`` + its original-tz
+    companion travel together (R8)."""
+
+    case_id: int
+    finding_id: int
+    module_id: str
+    severity: str
+    title: str
+    description: str
+    tier: Tier
+    confidence: float | None
+    method_description: str | None
+    limitations: str | None
+    observed_at: datetime
+    observed_at_original_tz: str
+
+
+class SearchCounts(_Model):
+    cases: int
+    evidence: int
+    entities: int
+    findings_confirmed: int
+    findings_probabilistic: int
+
+
+class SearchResponse(_Model):
+    """Cross-case search results, grouped by resource. Confirmed and probabilistic findings are in
+    DISTINCT arrays — never one undifferentiated list (R4). ``truncated`` flags any group that hit
+    the per-group ``limit`` (more matches exist than were returned).
+
+    ``ai_suggestions`` are deliberately EXCLUDED: AI output is quarantined to its own resource and
+    review queue (R6) and must not surface in a general case-data search.
+    """
+
+    query: str
+    case_id: int | None
+    counts: SearchCounts
+    cases: list[SearchCaseHit] = Field(default_factory=list)
+    evidence: list[SearchEvidenceHit] = Field(default_factory=list)
+    entities: list[SearchEntityHit] = Field(default_factory=list)
+    findings_confirmed: list[SearchFindingHit] = Field(default_factory=list)
+    findings_probabilistic: list[SearchFindingHit] = Field(default_factory=list)
+    truncated: dict[str, bool] = Field(default_factory=dict)

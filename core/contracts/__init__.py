@@ -6,7 +6,7 @@ treat it as stable.
 
 from __future__ import annotations
 
-from .common import VALID_OUTPUT_TYPES, OutputType
+from .common import VALID_OUTPUT_TYPES, OutputType, tier_for_confidence
 from .entity import Entity, EntityType, normalize_value
 from .finding import Finding
 from .module import (
@@ -41,5 +41,6 @@ __all__ = [
     "Relationship",
     "RelationshipType",
     "normalize_value",
+    "tier_for_confidence",
     "validate_result",
 ]

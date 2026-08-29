@@ -89,6 +89,22 @@ def fill_zone_provenance(data: dict[str, Any], fields: dict[str, str]) -> dict[s
     return updated
 
 
+def tier_for_confidence(confidence: float | None) -> OutputType:
+    """Derive the R4 tier from a nullable confidence: present ⇒ probabilistic, absent ⇒ confirmed.
+
+    This is THE single definition of the rule that a confidence score is the *mark* of
+    probabilistic output — an entity or relationship carrying one is a provisional inference; its
+    absence means confirmed, evidence-grounded fact (R4). Any code classifying a persisted row by
+    its ``confidence`` column MUST call this instead of re-inlining ``confidence is not None``, so
+    R4 correctness lives in exactly one place and cannot drift between call sites.
+
+    Note this derives the tier of an entity/relationship *row* from its stored confidence. It is
+    distinct from a Finding's tier, which is structural (separate ``findings`` vs
+    ``probabilistic_findings`` tables), not inferred from a column.
+    """
+    return "probabilistic" if confidence is not None else "confirmed"
+
+
 def validate_confidence(value: float | None) -> float | None:
     """Validate a confidence score's *range* only (0..1), if one is present.
 

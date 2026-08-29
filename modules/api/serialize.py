@@ -11,6 +11,8 @@ render the canonical 6.1 document over the SAME timeline/correlation data the ot
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from modules.correlation.timeline import FINDING_SUMMARY, TimelineResult
 from modules.report import (
     CaseData,
@@ -35,12 +37,21 @@ from .schemas import (
     GraphEdge,
     GraphNode,
     GraphResponse,
+    SearchCaseHit,
+    SearchCounts,
+    SearchEntityHit,
+    SearchEvidenceHit,
+    SearchFindingHit,
+    SearchResponse,
     SuggestionResponse,
     SuggestionsResponse,
     TimelineAmbiguityResponse,
     TimelineEventResponse,
     TimelineResponse,
 )
+
+if TYPE_CHECKING:
+    from .service import EntityHit, EvidenceHit, FindingHit, SearchResult
 
 _SUGGESTIONS_NOTICE = (
     "AI-GENERATED and UNVERIFIED — advisory leads awaiting human review. NOT EVIDENCE. "
@@ -261,6 +272,91 @@ def correlations(
             )
             for v in views
         ],
+    )
+
+
+# -- case search ------------------------------------------------------------
+
+
+def _search_evidence(h: EvidenceHit) -> SearchEvidenceHit:
+    return SearchEvidenceHit(
+        case_id=h.case_id,
+        evidence_id=h.evidence_id,
+        original_filename=h.original_filename,
+        evidence_type=h.evidence_type,
+        sha256=h.sha256,
+        source_description=h.source_description,
+        acquired_at=h.acquired_at,
+        acquired_at_original_tz=h.acquired_at_original_tz,
+    )
+
+
+def _search_entity(h: EntityHit) -> SearchEntityHit:
+    return SearchEntityHit(
+        case_id=h.case_id,
+        entity_id=h.entity_id,
+        entity_type=h.entity_type,
+        value=h.value,
+        normalized_value=h.normalized_value,
+        tier=h.tier,  # type: ignore[arg-type]
+        confidence=h.confidence,
+        first_seen=h.first_seen,
+        first_seen_original_tz=h.first_seen_original_tz,
+        last_seen=h.last_seen,
+        last_seen_original_tz=h.last_seen_original_tz,
+    )
+
+
+def _search_finding(h: FindingHit) -> SearchFindingHit:
+    return SearchFindingHit(
+        case_id=h.case_id,
+        finding_id=h.finding_id,
+        module_id=h.module_id,
+        severity=h.severity,
+        title=h.title,
+        description=h.description,
+        tier=h.tier,  # type: ignore[arg-type]
+        confidence=h.confidence,
+        method_description=h.method_description,
+        limitations=h.limitations,
+        observed_at=h.observed_at,
+        observed_at_original_tz=h.observed_at_original_tz,
+    )
+
+
+def search(result: SearchResult) -> SearchResponse:
+    """Grouped search hits → response, with confirmed/probabilistic findings in DISTINCT lists (R4).
+
+    The two finding lists are populated from the service's two separate tuples — a probabilistic
+    hit is never placed in the confirmed list — so a client can badge each tier without inferring.
+    """
+    return SearchResponse(
+        query=result.query,
+        case_id=result.case_id,
+        counts=SearchCounts(
+            cases=len(result.cases),
+            evidence=len(result.evidence),
+            entities=len(result.entities),
+            findings_confirmed=len(result.findings_confirmed),
+            findings_probabilistic=len(result.findings_probabilistic),
+        ),
+        cases=[
+            SearchCaseHit(
+                case_id=c.case_id,
+                case_number=c.case_number,
+                title=c.title,
+                classification=c.classification,
+                status=c.status,
+                opened_at=c.opened_at,
+                closed_at=c.closed_at,
+            )
+            for c in result.cases
+        ],
+        evidence=[_search_evidence(e) for e in result.evidence],
+        entities=[_search_entity(e) for e in result.entities],
+        findings_confirmed=[_search_finding(f) for f in result.findings_confirmed],
+        findings_probabilistic=[_search_finding(f) for f in result.findings_probabilistic],
+        truncated=dict(result.truncated),
     )
 
 
