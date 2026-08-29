@@ -93,9 +93,24 @@ def case_summary(data: CaseData) -> CaseSummaryResponse:
 
 # -- graph ------------------------------------------------------------------
 
+# The main correlation graph excludes the crypto fund-flow trace (Wallet/Transaction entities);
+# crypto lives in the Crypto section (GET /cases/{case_id}/crypto). This is an intentional
+# forensic-presentation boundary, NOT a data change: a dense 275-wallet / 705-transaction trace
+# would drown the ~12 high-level Diamond-level entities (ThreatActor, MalwareFamily, VictimOrg,
+# Domain, IP, URL, OnionAddress, FileHash, Alias) that make the main graph a readable
+# "who/what/why". The entities remain stored and append-only (R3); this is a READ FILTER on this
+# endpoint only, and GET /cases/{case_id}/crypto still returns the full trace.
+_CRYPTO_TRACE_ENTITY_TYPES = frozenset({"Wallet", "Transaction"})
+
 
 def graph(data: CaseData) -> GraphResponse:
-    """Entities → nodes and relationships → edges, EACH carrying its tier (R4)."""
+    """Entities → nodes and relationships → edges, EACH carrying its tier (R4).
+
+    Excludes the crypto fund-flow trace (Wallet/Transaction entities and any edge touching one),
+    so the main graph shows only the high-level investigation story (see
+    ``_CRYPTO_TRACE_ENTITY_TYPES``). This is a presentation-scope read filter; nothing is deleted
+    (R3) and ``/crypto`` is untouched.
+    """
     nodes = [
         GraphNode(
             entity_id=e.entity_id,
@@ -106,7 +121,10 @@ def graph(data: CaseData) -> GraphResponse:
             cited_evidence_ids=list(e.cited_evidence_ids),
         )
         for e in data.entities
+        if e.entity_type not in _CRYPTO_TRACE_ENTITY_TYPES
     ]
+    # Drop any edge whose source OR target was excluded above, so no edge dangles at a removed node.
+    present_ids = {n.entity_id for n in nodes}
     edges = [
         GraphEdge(
             relationship_id=r.relationship_id,
@@ -118,6 +136,7 @@ def graph(data: CaseData) -> GraphResponse:
             confidence=r.confidence,
         )
         for r in data.relationships
+        if r.source_entity_id in present_ids and r.target_entity_id in present_ids
     ]
     return GraphResponse(case_id=data.case.case_id, nodes=nodes, edges=edges)
 

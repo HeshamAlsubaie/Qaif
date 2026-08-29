@@ -318,6 +318,41 @@ def test_crypto_trace_missing_case_is_404() -> None:
     assert client.get("/cases/999999/crypto").status_code == 404
 
 
+def test_main_graph_excludes_trace_but_crypto_endpoint_still_returns_it() -> None:
+    """The main correlation graph drops the fund-flow trace (Wallet/Transaction entities and any
+    edge touching one), while the SAME rows still read back IN FULL via /crypto — proving this is a
+    presentation-scope READ FILTER, not a deletion (R3 append-only). One store feeds both endpoints.
+    """
+    case, rows = _crypto_case()
+    client, reader, _ = make_client(case=case, rows=rows)
+
+    graph = client.get(f"/cases/{_CASE}/graph").json()
+    node_types = {n["entity_type"] for n in graph["nodes"]}
+    assert "Wallet" not in node_types
+    assert "Transaction" not in node_types
+    # The lone non-crypto entity in this fixture (a Domain) is what remains.
+    assert node_types == {"Domain"}
+    # No dangling edges: every edge endpoint is a present node. The FUNDED (Wallet→Wallet) edges are
+    # dropped because both endpoints were excluded.
+    node_ids = {n["entity_id"] for n in graph["nodes"]}
+    for edge in graph["edges"]:
+        assert edge["source_entity_id"] in node_ids
+        assert edge["target_entity_id"] in node_ids
+
+    # The Crypto section is untouched: the full trace still reads back via its own endpoint.
+    crypto = client.get(f"/cases/{_CASE}/crypto").json()
+    assert crypto["present"] is True
+    assert len(crypto["wallets"]) == 3
+    assert len(crypto["transactions"]) == 2
+
+    # Nothing was deleted: the Wallet/Transaction rows are still in the entity store (query it
+    # directly). The graph filter changes what is SURFACED, never what is STORED.
+    stored = reader._rows[Entity]
+    assert sum(1 for e in stored if e.entity_type == "Wallet") == 4  # 3 traced + 1 standalone
+    assert sum(1 for e in stored if e.entity_type == "Transaction") == 2
+    assert reader.writes_attempted == 0
+
+
 def test_adding_crypto_route_keeps_single_write_route() -> None:
     """The new GET does not count as a write: the API still has EXACTLY ONE state-changing route."""
     case, rows = _crypto_case()

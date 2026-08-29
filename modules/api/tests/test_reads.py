@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
+from core.db.models import Entity, Relationship
 from modules.api.tests.support import CASE_ID, build_rows, make_client
 from modules.correlation.timeline import AMBIGUITY_ASSUMED_TZ
+
+_T = datetime(2026, 5, 1, 9, 0, 0, tzinfo=UTC)
 
 
 def _client():
@@ -43,6 +48,74 @@ def test_reads_are_select_only_no_write_attempted() -> None:
     assert reader.writes_attempted == 0
     assert writer.committed == 0
     assert writer.added == []
+
+
+def _crypto_trace_entity(entity_id: int, entity_type: str, value: str) -> Entity:
+    """A crypto fund-flow trace entity (Wallet/Transaction) to be filtered out of the main graph."""
+    return Entity(
+        id=entity_id,
+        case_id=CASE_ID,
+        entity_type=entity_type,
+        value=value,
+        normalized_value=value,
+        first_seen=_T,
+        first_seen_original_tz="UTC",
+        last_seen=_T,
+        last_seen_original_tz="UTC",
+        source_module="analysis.crypto",
+        attributes={"chain": "ethereum", "distance_hops": 1},
+        confidence=0.51,
+    )
+
+
+def _edge(rid: int, source_id: int, target_id: int) -> Relationship:
+    return Relationship(
+        id=rid,
+        case_id=CASE_ID,
+        source_entity_id=source_id,
+        target_entity_id=target_id,
+        rel_type="FUNDED",
+        observed_at=_T,
+        observed_at_original_tz="UTC",
+        source_module="analysis.crypto",
+        evidence_id=1,
+        confidence=0.51,
+    )
+
+
+def test_graph_excludes_crypto_trace_entities_and_edges() -> None:
+    """The main correlation graph excludes the crypto fund-flow trace (Wallet/Transaction), drops
+    every edge touching one (no dangling edges), and keeps the high-level story + its edges intact.
+    It is a READ FILTER: the source rows are NOT mutated (R3 append-only)."""
+    case, rows = build_rows()  # Domain(100), IP(101), edge 200: 100 → 101
+    wallet = _crypto_trace_entity(500, "Wallet", "0x" + "11" * 20)
+    transaction = _crypto_trace_entity(600, "Transaction", "0x" + "ab" * 32)
+    rows[Entity] = [*rows[Entity], wallet, transaction]
+    rows[Relationship] = [
+        *rows[Relationship],
+        _edge(201, 100, 500),  # Domain → Wallet: must be dropped (dangling target)
+        _edge(202, 500, 600),  # Wallet → Transaction: must be dropped (both excluded)
+    ]
+    client, reader, _ = make_client(case=case, rows=rows)
+
+    graph = client.get(f"/cases/{CASE_ID}/graph").json()
+
+    # Only the high-level story remains — no Wallet/Transaction node.
+    assert {n["entity_type"] for n in graph["nodes"]} == {"Domain", "IP"}
+    node_ids = {n["entity_id"] for n in graph["nodes"]}
+    assert node_ids == {100, 101}
+
+    # Every edge is consistent — both endpoints present (no dangling edges). The high-level edge
+    # survives; both crypto-touching edges are gone.
+    for edge in graph["edges"]:
+        assert edge["source_entity_id"] in node_ids
+        assert edge["target_entity_id"] in node_ids
+    assert {e["relationship_id"] for e in graph["edges"]} == {200}
+
+    # Nothing was deleted: the source entity store still holds the Wallet + Transaction rows.
+    stored_ids = {e.id for e in reader._rows[Entity]}
+    assert {500, 600} <= stored_ids
+    assert reader.writes_attempted == 0
 
 
 def test_graph_nodes_and_edges_each_carry_a_tier() -> None:
