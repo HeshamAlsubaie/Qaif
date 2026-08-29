@@ -43,6 +43,8 @@ from .schemas import (
     GraphEdge,
     GraphNode,
     GraphResponse,
+    MatchEntityHit,
+    MatchResponse,
     SearchCaseHit,
     SearchCounts,
     SearchEntityHit,
@@ -57,7 +59,14 @@ from .schemas import (
 )
 
 if TYPE_CHECKING:
-    from .service import CryptoTraceData, EntityHit, EvidenceHit, FindingHit, SearchResult
+    from .service import (
+        CryptoTraceData,
+        EntityHit,
+        EvidenceHit,
+        FindingHit,
+        MatchResult,
+        SearchResult,
+    )
 
 _SUGGESTIONS_NOTICE = (
     "AI-GENERATED and UNVERIFIED — advisory leads awaiting human review. NOT EVIDENCE. "
@@ -461,6 +470,33 @@ def search(result: SearchResult) -> SearchResponse:
         findings_confirmed=[_search_finding(f) for f in result.findings_confirmed],
         findings_probabilistic=[_search_finding(f) for f in result.findings_probabilistic],
         truncated=dict(result.truncated),
+    )
+
+
+# -- cross-case exact match -------------------------------------------------
+
+
+def match(result: MatchResult) -> MatchResponse:
+    """Exact cross-case match hits → response. Each entity carries its R4 tier, so a caller can say
+    'appears in case X as a CONFIRMED FileHash'. ``match_count`` is the number of matching entities;
+    ``normalized`` is the exact key both sides shared (no substring, no false positives)."""
+    return MatchResponse(
+        indicator=result.indicator,
+        normalized=result.normalized,
+        detected_type=result.detected_type,
+        match_count=len(result.matches),
+        matches=[
+            MatchEntityHit(
+                case_id=m.case_id,
+                case_title=m.case_title,
+                entity_id=m.entity_id,
+                entity_type=m.entity_type,
+                matched_value=m.matched_value,
+                normalized_value=m.normalized_value,
+                tier=m.tier,  # type: ignore[arg-type]
+            )
+            for m in result.matches
+        ],
     )
 
 

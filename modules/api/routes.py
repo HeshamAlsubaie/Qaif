@@ -35,6 +35,7 @@ from .schemas import (
     HealthResponse,
     LookupRequest,
     LookupResponse,
+    MatchResponse,
     ReviewRequest,
     ReviewResponse,
     SearchResponse,
@@ -283,3 +284,37 @@ def search_cases(
     """
     result = service.search_cases(session, q, limit=limit, case_id=case_id)
     return serialize.search(result)
+
+
+@router.get(
+    "/match",
+    response_model=MatchResponse,
+    tags=["search"],
+    # A pure SELECT-only read. A GET is already non-write (verb-classified by ``inventory``), but
+    # the marker states the read-only-query intent EXPLICITLY (mirroring ``/lookup``), so the
+    # single-write-route guard is unambiguous: this route can never be miscounted as a write.
+    openapi_extra={READ_ONLY_QUERY_EXTRA: True},
+)
+def match_indicator(
+    indicator: str = Query(
+        min_length=1, max_length=512, description="The indicator to match EXACTLY (normalized)."
+    ),
+    session: Session = Depends(read_session_dependency),
+) -> MatchResponse:
+    """Cross-case EXACT match — every case whose entities contain this indicator by normalized-value
+    equality. The 'have we seen this before?' foundation of the search-first reframe.
+
+    EXACT normalized-value equality (``normalized_value = :normalized``), NEVER substring/ILIKE — so
+    there are NO false positives BY CONSTRUCTION: searching ``"evil.example"`` does NOT match a
+    stored ``"evil.example.com"`` (a substring search would). The indicator is normalized the SAME
+    way the entity store normalizes on ingest (via ``detect.py`` — domain/hash/ETH lower-cased, CVE
+    upper-cased, …), so ``"EVIL.EXAMPLE"`` matches a stored ``"evil.example"``; an unrecognized form
+    falls back to a trim+lower key and is matched best-effort (never a crash). Each hit carries the
+    entity's tier (R4) so a caller can say 'appears in case X as a CONFIRMED FileHash'.
+
+    SELECT-only (R5): reads entities + their case, writes NOTHING, and — like ``/search`` — is NOT
+    audited (a read is not a state change, R10; auditing every match would itself be a write and
+    break the single-write-route invariant). An indicator with no exact match returns
+    ``match_count`` 0 — a clean 200, never a 500.
+    """
+    return serialize.match(service.match_indicator(session, indicator))

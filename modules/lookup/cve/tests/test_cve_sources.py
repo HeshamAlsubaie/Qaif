@@ -231,7 +231,9 @@ def test_nvd_404_is_not_found() -> None:
 
 def test_nvd_api_key_rides_the_apikey_header_when_set() -> None:
     stub = _StubHttp(get_result=(200, _NVD_LOG4SHELL))
-    NvdSource("u", _http(stub), api_key="dummy-nvd-key").lookup("CVE-2021-44228")  # pragma: allowlist secret
+    NvdSource("u", _http(stub), api_key="dummy-nvd-key").lookup(  # pragma: allowlist secret
+        "CVE-2021-44228"
+    )  # pragma: allowlist secret
     _url, headers, _missing = stub.get_calls[0]
     assert headers == {"apiKey": "dummy-nvd-key"}  # pragma: allowlist secret
 

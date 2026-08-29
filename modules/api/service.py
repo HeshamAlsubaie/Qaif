@@ -33,6 +33,7 @@ from modules.correlation.timeline import (
     TimelineConfig,
     TimelineResult,
 )
+from modules.lookup.detect import detect
 from modules.report import CaseData, CaseReader, ReportCaseModule, default_meta
 from modules.report.errors import CaseNotFoundError as ReportCaseNotFoundError
 
@@ -373,6 +374,95 @@ def search_cases(
         findings_confirmed=findings_confirmed,
         findings_probabilistic=findings_probabilistic,
         truncated=truncated,
+    )
+
+
+# -- cross-case EXACT match (SELECT-only) ------------------------------------
+
+
+@dataclass(frozen=True)
+class MatchHit:
+    """One entity whose normalized_value EXACTLY equals the normalized indicator, with case context.
+    ``tier`` is the entity's R4 tier, so a caller can say 'appears in case X as a CONFIRMED hash'.
+    """
+
+    case_id: int
+    case_title: str
+    entity_id: int
+    entity_type: str
+    matched_value: str
+    normalized_value: str
+    tier: str
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    """The cross-case exact-match answer: the normalized key, the detected type, and the hits."""
+
+    indicator: str
+    normalized: str
+    detected_type: str | None
+    matches: tuple[MatchHit, ...]
+
+
+def _normalize_indicator(indicator: str) -> tuple[str, str | None]:
+    """Normalize *indicator* to the entity-store match key, plus its detected type (or ``None``).
+
+    Reuses :func:`modules.lookup.detect.detect` so casing/format variants collapse to the SAME form
+    the entity store normalizes to on ingest (domain/hash/ETH lower-cased, CVE upper-cased, …). This
+    is what makes the exact compare correct: ``"EVIL.EXAMPLE"`` and ``"evil.example"`` share a key,
+    while ``"evil.example.com"`` stays a DIFFERENT key (so it can never false-positive against
+    ``"evil.example"``). An UNRECOGNIZED form gets a best-effort trim+lower key — never a crash.
+    """
+    detected = detect(indicator)
+    if detected.recognized:
+        return detected.value, detected.type.value
+    return indicator.strip().lower(), None
+
+
+def match_indicator(session: Session, indicator: str) -> MatchResult:
+    """Cross-case EXACT match: every case entity whose ``normalized_value`` EQUALS the normalized
+    indicator (R5 SELECT-only). 'Have we seen this before?' — the foundation of the search-first UX.
+
+    EXACT normalized-value equality (``=``), NEVER substring/ILIKE, so there are NO false positives
+    BY CONSTRUCTION: ``"evil.example"`` cannot match a stored ``"evil.example.com"`` (different
+    values entirely). Equality needs no metacharacter escaping. Each match carries the entity's tier
+    (R4) and its case context. Writes NOTHING and records NO audit — a read is not a state change
+    (R10). An unrecognized/absent indicator simply matches nothing (``matches`` empty), never a 500.
+    """
+    normalized, detected_type = _normalize_indicator(indicator)
+    stmt = (
+        select(Entity)
+        .where(Entity.normalized_value == normalized)  # EXACT — no substring, no false positives
+        .order_by(Entity.case_id, Entity.id)
+    )
+    entities = list(session.scalars(stmt).all())
+
+    # Resolve each matching entity's case title once (SELECT-only ``get``; the fake test session and
+    # real Postgres both answer it), so a caller can name the case an indicator appears in.
+    titles: dict[int, str] = {}
+    matches: list[MatchHit] = []
+    for e in entities:
+        if e.case_id not in titles:
+            case = session.get(Case, e.case_id)
+            titles[e.case_id] = case.title if case is not None else ""
+        matches.append(
+            MatchHit(
+                case_id=e.case_id,
+                case_title=titles[e.case_id],
+                entity_id=e.id,
+                entity_type=e.entity_type,
+                matched_value=e.value,
+                normalized_value=e.normalized_value,
+                tier=tier_for_confidence(e.confidence),  # R4: the ONE shared rule
+            )
+        )
+
+    return MatchResult(
+        indicator=indicator,
+        normalized=normalized,
+        detected_type=detected_type,
+        matches=tuple(matches),
     )
 
 

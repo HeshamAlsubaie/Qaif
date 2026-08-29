@@ -521,3 +521,38 @@ class SearchResponse(_Model):
     findings_confirmed: list[SearchFindingHit] = Field(default_factory=list)
     findings_probabilistic: list[SearchFindingHit] = Field(default_factory=list)
     truncated: dict[str, bool] = Field(default_factory=dict)
+
+
+# -- cross-case EXACT match (SELECT-only; GET /match) ------------------------
+
+
+class MatchEntityHit(_Model):
+    """One entity whose ``normalized_value`` EXACTLY equals the normalized indicator, with its case
+    context. ``tier`` is the entity's R4 tier (confirmed|probabilistic), so a caller can say
+    'appears in case X as a CONFIRMED FileHash'. ``matched_value`` is the entity's stored raw value;
+    ``normalized_value`` is the exact match key both sides shared."""
+
+    case_id: int
+    case_title: str
+    entity_id: int
+    entity_type: str
+    matched_value: str
+    normalized_value: str
+    tier: Tier
+
+
+class MatchResponse(_Model):
+    """Cross-case EXACT-match results — the 'have we seen this indicator before?' answer.
+
+    EXACT normalized-value equality ONLY — never substring, fuzzy, or 'same family' — so there are
+    NO false positives BY CONSTRUCTION: ``"evil.example"`` cannot match a stored
+    ``"evil.example.com"``. ``normalized`` is the key used for matching (the indicator normalized
+    the SAME way the entity store normalizes on ingest); ``detected_type`` is detect.py's type, or
+    ``None`` for an unrecognized form (still matched best-effort). ``match_count`` is the number of
+    matching entities. SELECT-only: reads entities + their case, writes NOTHING (R5)."""
+
+    indicator: str
+    normalized: str
+    detected_type: str | None
+    match_count: int
+    matches: list[MatchEntityHit] = Field(default_factory=list)
