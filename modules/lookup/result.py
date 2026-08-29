@@ -24,10 +24,15 @@ from typing import Any
 EXTERNAL_CLAIM_TIER = "external-source-claim"
 
 # Per-source outcome states. "ok" = the source had data; "not_found" = the source was reached
-# and had nothing (a finding, not a failure); "error" = the source could not be consulted.
+# and had nothing (a finding, not a failure); "error" = the source could not be consulted;
+# "not_configured" = the source is intentionally dormant (its URL/credential is unset) — an honest
+# "not wired up" state, NOT an error and NEVER fabricated data (mirrors the CTI module's
+# graceful-degrade philosophy: an absent OpenCTI/MISP is never fatal). A dormant source lights up
+# with zero code change the moment its URL/key is configured.
 STATUS_OK = "ok"
 STATUS_NOT_FOUND = "not_found"
 STATUS_ERROR = "error"
+STATUS_NOT_CONFIGURED = "not_configured"
 
 
 @dataclass(frozen=True)

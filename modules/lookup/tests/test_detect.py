@@ -100,6 +100,41 @@ def test_0x_prefixed_64_hex_is_an_eth_tx_not_an_address() -> None:
 
 
 @pytest.mark.parametrize(
+    ("raw", "expected_value"),
+    [
+        ("CVE-2021-44228", "CVE-2021-44228"),  # canonical
+        ("cve-2021-44228", "CVE-2021-44228"),  # lower-case normalizes to upper
+        ("  CVE-2014-0160  ", "CVE-2014-0160"),  # trimmed
+        ("CVE-1999-0001", "CVE-1999-0001"),  # exactly 4-digit sequence
+        ("CVE-2023-1234567", "CVE-2023-1234567"),  # long (7-digit) sequence
+        ("Cve-2017-0144", "CVE-2017-0144"),  # mixed case
+    ],
+)
+def test_detect_cve(raw: str, expected_value: str) -> None:
+    detected = detect(raw)
+    assert detected.type is IndicatorType.CVE
+    assert detected.detail == "cve"
+    assert detected.recognized is True
+    assert detected.value == expected_value  # normalized to upper-case
+    assert detected.osint_kind is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "CVE-2021-123",  # sequence too short (< 4 digits)
+        "CVE-21-44228",  # year not 4 digits
+        "CVE-2021",  # missing the sequence
+        "XVE-2021-44228",  # wrong prefix
+        "CVE_2021_44228",  # underscores, not hyphens
+        "log4shell",  # a name, not a CVE id
+    ],
+)
+def test_non_cve_does_not_match_cve(raw: str) -> None:
+    assert detect(raw).type is not IndicatorType.CVE
+
+
+@pytest.mark.parametrize(
     "raw",
     [
         "",

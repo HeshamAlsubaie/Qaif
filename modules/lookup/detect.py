@@ -10,6 +10,9 @@ misleading "not found" — worse than an honest "unrecognized".
 
 Ordering matters and is intentional (the first confident match wins):
 
+0. **CVE** — a ``CVE-YYYY-NNNN+`` id. Tested FIRST because it is unambiguous: the ``CVE-``
+   prefix collides with no other indicator form, so it can never be mistaken for a hash, host,
+   or address. Normalized to upper-case (``cve-2021-44228`` -> ``CVE-2021-44228``).
 1. **URL** — anything carrying a ``scheme://host`` shape (a URL contains a host, so it must
    be tested before bare domain/IP).
 2. **EVM transaction hash** — ``0x`` + 64 hex. Unambiguous (a ``0x`` + 40-hex value is an EVM
@@ -49,6 +52,7 @@ class IndicatorType(StrEnum):
     BTC_ADDRESS = "btc_address"
     ETH_TX = "eth_tx"
     BTC_TX = "btc_tx"
+    CVE = "cve"
     UNKNOWN = "unknown"
 
 
@@ -77,6 +81,9 @@ class DetectedIndicator:
 # Hex-length -> file-hash algorithm. A value of any other hex length is not a usable hash.
 _HASH_ALGORITHMS = {32: "md5", 40: "sha1", 64: "sha256"}
 
+# A CVE id: CVE-<4-digit year>-<4+ digit sequence>. The sequence is >= 4 digits (it grew past 4
+# in 2014), so `\d{4,}` — never a fixed 4. Case-insensitive on input; normalized to upper-case.
+_CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 _ETH_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _ETH_TX_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
@@ -99,6 +106,11 @@ def detect(raw: str) -> DetectedIndicator:
     value = raw.strip()
     if not value:
         return DetectedIndicator(raw, value, IndicatorType.UNKNOWN, "empty")
+
+    # A CVE id is unambiguous (the "CVE-" prefix collides with nothing else), so it is matched
+    # first and normalized to upper-case. It routes to the vulnerability sources (NVD + context).
+    if _CVE_RE.match(value):
+        return DetectedIndicator(raw, value.upper(), IndicatorType.CVE, "cve")
 
     url = _detect_url(raw, value)
     if url is not None:

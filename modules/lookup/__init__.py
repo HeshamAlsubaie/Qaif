@@ -20,6 +20,7 @@ from .dispatcher import MODULE_ID, IocLookupDispatcher
 from .result import (
     EXTERNAL_CLAIM_TIER,
     STATUS_ERROR,
+    STATUS_NOT_CONFIGURED,
     STATUS_NOT_FOUND,
     STATUS_OK,
     LookupResult,
@@ -30,6 +31,7 @@ __all__ = [
     "EXTERNAL_CLAIM_TIER",
     "MODULE_ID",
     "STATUS_ERROR",
+    "STATUS_NOT_CONFIGURED",
     "STATUS_NOT_FOUND",
     "STATUS_OK",
     "DetectedIndicator",

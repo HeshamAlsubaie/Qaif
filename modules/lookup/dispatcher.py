@@ -13,6 +13,9 @@ their exact lookup methods, their caching/rate-limiting wrappers, and their seri
 * **URL** -> the URL's host is extracted and dispatched to the host's (IP/domain) OSINT clients
   (no existing client performs a native URL lookup)
 * **wallet / transaction** -> the crypto clients (Bitcoin vs EVM chosen by address/tx form)
+* **CVE** -> the vulnerability sources: NVD (the free/keyless authoritative backbone) + OTX and
+  VirusTotal (in-the-wild / collection context) + MISP and OpenCTI (dormant unless configured — an
+  unset MISP/OpenCTI returns ``not_configured``, never an error and never fabricated data)
 
 **READ-ONLY (R9).** Every call is a ``lookup`` / ``address_transactions`` / ``transaction``
 read. No ``submit`` / ``upload`` / ``report`` / ``scan`` path is ever constructed — there is no
@@ -51,8 +54,16 @@ from modules.analysis.osint.sources import (
     observation_to_dict,
 )
 
+from .cve import CveReport, CveSource, cve_report_to_dict
 from .detect import DetectedIndicator, IndicatorType, detect
-from .result import STATUS_ERROR, STATUS_NOT_FOUND, STATUS_OK, LookupResult, SourceResult
+from .result import (
+    STATUS_ERROR,
+    STATUS_NOT_CONFIGURED,
+    STATUS_NOT_FOUND,
+    STATUS_OK,
+    LookupResult,
+    SourceResult,
+)
 
 MODULE_ID = "lookup.ioc"
 
@@ -89,6 +100,7 @@ class IocLookupDispatcher:
         *,
         reputation_sources: Sequence[ReputationSource] = (),
         osint_sources: Sequence[OsintSource] = (),
+        cve_sources: Sequence[CveSource] = (),
         bitcoin_source: WalletDataSource | None = None,
         evm_source: WalletDataSource | None = None,
         redact_keys: Sequence[str | None] = (),
@@ -96,6 +108,7 @@ class IocLookupDispatcher:
     ) -> None:
         self._reputation_sources = tuple(reputation_sources)
         self._osint_sources = tuple(osint_sources)
+        self._cve_sources = tuple(cve_sources)
         self._bitcoin_source = bitcoin_source
         self._evm_source = evm_source
         self._redact_keys = tuple(k for k in redact_keys if k)
@@ -178,6 +191,8 @@ class IocLookupDispatcher:
             return self._crypto_address_calls(detected), None
         if itype in (IndicatorType.ETH_TX, IndicatorType.BTC_TX):
             return self._crypto_tx_calls(detected), None
+        if itype is IndicatorType.CVE:
+            return self._cve_calls(detected.value), None
         return [], None
 
     def _reputation_calls(self, file_hash: str) -> list[_PlannedCall]:
@@ -189,6 +204,23 @@ class IocLookupDispatcher:
                 runner=self._reputation_runner(src, file_hash),
             )
             for src in self._reputation_sources
+        ]
+
+    def _cve_calls(self, cve_id: str) -> list[_PlannedCall]:
+        """CVE calls: NVD (authoritative) + OTX/VirusTotal context + MISP/OpenCTI (dormant-aware).
+
+        Every CVE source uses its OWN ``family`` so the unified envelope groups them
+        (``vulnerability`` for NVD, ``osint``/``reputation`` for the context sources, ``cti`` for
+        MISP/OpenCTI). A dormant source returns a ``not_configured`` result; it never fails the run.
+        """
+        return [
+            _PlannedCall(
+                source=src.source_name,
+                family=src.family,
+                queried_value=cve_id,
+                runner=self._cve_runner(src, cve_id),
+            )
+            for src in self._cve_sources
         ]
 
     def _osint_calls(
@@ -268,6 +300,20 @@ class IocLookupDispatcher:
             report = src.lookup(file_hash)  # read-only reputation lookup
             status = STATUS_OK if report.present else STATUS_NOT_FOUND
             return status, report_to_dict(report)
+
+        return run
+
+    def _cve_runner(self, src: CveSource, cve_id: str) -> _Runner:
+        def run() -> tuple[str, dict[str, Any] | None]:
+            report: CveReport = src.lookup(cve_id)  # read-only CVE lookup
+            if not report.configured:
+                # A dormant source (unset URL/credential): honest "not wired up", not an error.
+                status = STATUS_NOT_CONFIGURED
+            elif report.present:
+                status = STATUS_OK
+            else:
+                status = STATUS_NOT_FOUND
+            return status, cve_report_to_dict(report)
 
         return run
 
@@ -520,6 +566,45 @@ class IocLookupDispatcher:
             crypto_cache,
         )
 
+        # CVE sources: NVD (free/keyless backbone) + OTX/VirusTotal context (reusing their URLs +
+        # keys) + MISP/OpenCTI dormant-by-default. Each cached, each read-only.
+        from .cve import (
+            CachingCveSource,
+            CveConfig,
+            MispCveSource,
+            NvdSource,
+            OpenCtiCveSource,
+            OtxCveSource,
+            VirusTotalCveSource,
+        )
+
+        cve_cfg = CveConfig.from_env()
+        cve_cache = cache("cve", osint_cfg.cache_ttl_seconds)
+
+        def cve_http() -> JsonHttpClient:
+            return http(
+                osint_cfg.min_interval_seconds, osint_cfg.max_retries, osint_cfg.timeout_seconds
+            )
+
+        cve_sources: list[CveSource] = [
+            CachingCveSource(
+                NvdSource(cve_cfg.nvd_url, cve_http(), cve_cfg.nvd_api_key), cve_cache
+            ),
+            CachingCveSource(
+                OtxCveSource(osint_cfg.otx_url, cve_http(), osint_cfg.otx_api_key), cve_cache
+            ),
+            CachingCveSource(
+                VirusTotalCveSource(cls_cfg.virustotal_url, cve_http(), cls_cfg.virustotal_api_key),
+                cve_cache,
+            ),
+            CachingCveSource(
+                MispCveSource(cve_cfg.misp_url, cve_cfg.misp_key, cve_http()), cve_cache
+            ),
+            CachingCveSource(
+                OpenCtiCveSource(cve_cfg.opencti_url, cve_cfg.opencti_token, cve_http()), cve_cache
+            ),
+        ]
+
         redact_keys = [
             cls_cfg.malwarebazaar_api_key,
             cls_cfg.virustotal_api_key,
@@ -530,10 +615,14 @@ class IocLookupDispatcher:
             crypto_cfg.blockchain_com_api_key,
             crypto_cfg.etherscan_api_key,
             triage_cfg.api_key,
+            cve_cfg.nvd_api_key,
+            cve_cfg.misp_key,
+            cve_cfg.opencti_token,
         ]
         return cls(
             reputation_sources=reputation_sources,
             osint_sources=osint_sources,
+            cve_sources=cve_sources,
             bitcoin_source=bitcoin_source,
             evm_source=evm_source,
             redact_keys=redact_keys,

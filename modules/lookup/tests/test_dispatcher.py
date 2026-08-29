@@ -27,11 +27,13 @@ from modules.analysis.osint.sources import OsintObservation
 from modules.lookup import (
     EXTERNAL_CLAIM_TIER,
     STATUS_ERROR,
+    STATUS_NOT_CONFIGURED,
     STATUS_NOT_FOUND,
     STATUS_OK,
     IndicatorType,
     IocLookupDispatcher,
 )
+from modules.lookup.cve import CveReport
 
 # The EICAR test file's SHA-256 (public knowledge, not a secret — R7).
 _EICAR_SHA256 = (
@@ -124,6 +126,31 @@ class WalletSpy(_ForbiddenMixin):
     def transaction(self, txid: str) -> NormalizedTx:
         self.tx_calls.append(txid)
         return NormalizedTx(txid=txid, timestamp=None, inputs=(), outputs=(), chain=self.chain)
+
+
+class CveSpy(_ForbiddenMixin):
+    def __init__(
+        self,
+        name: str,
+        *,
+        family: str = "vulnerability",
+        report: CveReport | None = None,
+        raises: Exception | None = None,
+    ) -> None:
+        self.source_name = name
+        self.family = family
+        self._report = report
+        self._raises = raises
+        self.lookups: list[str] = []
+        self._install_forbidden(name)
+
+    def lookup(self, cve_id: str) -> CveReport:
+        self.lookups.append(cve_id)
+        if self._raises is not None:
+            raise self._raises
+        if self._report is not None:
+            return self._report
+        return CveReport(source=self.source_name, present=True, status="found")
 
 
 def _tx() -> NormalizedTx:
@@ -244,6 +271,66 @@ def test_unrecognized_indicator_queries_nothing() -> None:
     assert result.results == ()
     assert result.note is not None and "unrecognized" in result.note.lower()
     assert mb.lookups == []
+
+
+# -- CVE: a new artifact type, same architecture -----------------------------
+
+
+def test_cve_dispatches_to_cve_sources_only() -> None:
+    nvd = CveSpy("NVD")
+    otx = CveSpy("OTX", family="osint")
+    misp = CveSpy("MISP", family="cti", report=CveReport.not_configured("MISP", "dormant"))
+    rep = ReputationSpy("VirusTotal")
+    dispatcher = IocLookupDispatcher(cve_sources=[nvd, otx, misp], reputation_sources=[rep])
+
+    result = dispatcher.lookup("cve-2021-44228")  # lower-case input
+
+    assert result.detected_type == IndicatorType.CVE.value
+    assert {r.source for r in result.results} == {"NVD", "OTX", "MISP"}
+    # Normalized to upper-case before it reaches the sources.
+    assert nvd.lookups == ["CVE-2021-44228"]
+    assert rep.lookups == []  # the wrong family is never queried for a CVE
+    # Each source keeps its own family grouping in the unified envelope.
+    assert {r.source: r.family for r in result.results} == {
+        "NVD": "vulnerability",
+        "OTX": "osint",
+        "MISP": "cti",
+    }
+    for spy in (nvd, otx, misp):
+        spy.assert_read_only()
+
+
+def test_cve_dormant_source_maps_to_not_configured() -> None:
+    misp = CveSpy("MISP", family="cti", report=CveReport.not_configured("MISP", "dormant"))
+    dispatcher = IocLookupDispatcher(cve_sources=[misp])
+    result = dispatcher.lookup("CVE-2021-44228")
+    r = result.results[0]
+    assert r.status == STATUS_NOT_CONFIGURED  # honest "not wired up", never an error
+    assert r.payload is not None and r.payload["configured"] is False
+    # Still an external-source claim, never a confirmed QAIF fact.
+    assert r.tier == EXTERNAL_CLAIM_TIER and r.confirmed is False
+
+
+def test_cve_present_false_is_not_found() -> None:
+    nvd = CveSpy("NVD", report=CveReport(source="NVD", present=False, status="not_found"))
+    dispatcher = IocLookupDispatcher(cve_sources=[nvd])
+    assert dispatcher.lookup("CVE-1999-9999").results[0].status == STATUS_NOT_FOUND
+
+
+def test_cve_one_source_raising_does_not_sink_the_others() -> None:
+    nvd = CveSpy("NVD", raises=RuntimeError("nvd boom"))
+    otx = CveSpy("OTX", family="osint")
+    misp = CveSpy("MISP", family="cti", report=CveReport.not_configured("MISP", "dormant"))
+    dispatcher = IocLookupDispatcher(cve_sources=[nvd, otx, misp])
+
+    result = dispatcher.lookup("CVE-2021-44228")
+
+    by_source = {r.source: r for r in result.results}
+    assert by_source["NVD"].status == STATUS_ERROR
+    assert by_source["NVD"].error is not None and "boom" in by_source["NVD"].error
+    # The authoritative source erroring never sinks the context or the dormant sources.
+    assert by_source["OTX"].status == STATUS_OK
+    assert by_source["MISP"].status == STATUS_NOT_CONFIGURED
 
 
 # -- present vs not-found -----------------------------------------------------

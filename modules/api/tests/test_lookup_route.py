@@ -21,6 +21,7 @@ from modules.api import (
 from modules.lookup.detect import IndicatorType
 from modules.lookup.result import (
     EXTERNAL_CLAIM_TIER,
+    STATUS_NOT_CONFIGURED,
     STATUS_NOT_FOUND,
     STATUS_OK,
     LookupResult,
@@ -136,6 +137,67 @@ def test_unrecognized_indicator_is_a_clean_response_not_a_500() -> None:
     assert body["recognized"] is False
     assert body["results"] == []
     assert body["note"]
+
+
+def _cve_result() -> LookupResult:
+    """A CVE lookup: NVD (authoritative, ok), OTX (context, not_found), MISP (dormant)."""
+    ts = "2026-08-29T00:00:00+00:00"
+    return LookupResult(
+        indicator="CVE-2021-44228",
+        detected_type=IndicatorType.CVE.value,
+        detail="cve",
+        recognized=True,
+        results=(
+            SourceResult(
+                source="NVD",
+                family="vulnerability",
+                queried_value="CVE-2021-44228",
+                status=STATUS_OK,
+                timestamp=ts,
+                payload={"present": True, "metadata": {"cvss": {"base_score": 10.0}}},
+            ),
+            SourceResult(
+                source="OTX",
+                family="osint",
+                queried_value="CVE-2021-44228",
+                status=STATUS_NOT_FOUND,
+                timestamp=ts,
+                payload=None,
+            ),
+            SourceResult(
+                source="MISP",
+                family="cti",
+                queried_value="CVE-2021-44228",
+                status=STATUS_NOT_CONFIGURED,
+                timestamp=ts,
+                payload={"configured": False, "status": "not_configured"},
+            ),
+        ),
+        elapsed_ms=20.0,
+    )
+
+
+def test_cve_flows_through_lookup_as_external_claims_and_keeps_single_write_route() -> None:
+    """A CVE is just another artifact through the EXISTING POST /lookup — adding no write route."""
+    client, dispatcher = _client(_cve_result())
+
+    resp = client.post("/lookup", json={"indicator": "CVE-2021-44228"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["detected_type"] == "cve"
+    by_source = {r["source"]: r for r in body["results"]}
+    assert by_source["NVD"]["status"] == STATUS_OK
+    assert by_source["MISP"]["status"] == STATUS_NOT_CONFIGURED
+    # Even NVD, the authoritative backbone, is an external-source CLAIM — never confirmed evidence.
+    for r in body["results"]:
+        assert r["tier"] == EXTERNAL_CLAIM_TIER
+        assert r["confirmed"] is False
+    assert dispatcher.calls == [("CVE-2021-44228", None)]
+
+    # THE guard still holds with a CVE flowing through /lookup: one write route (the review).
+    write = assert_single_write_route(client.app)
+    assert write.path == _REVIEW_PATH
 
 
 def test_lookup_does_not_add_a_write_route() -> None:
