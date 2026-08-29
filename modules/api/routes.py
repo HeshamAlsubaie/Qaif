@@ -16,11 +16,14 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
+from modules.lookup.dispatcher import IocLookupDispatcher
+
 from . import serialize, service
 from .config import ApiConfig
 from .correlations import CorrelationSource
 from .db import read_session_dependency, write_session_dependency
 from .errors import ApproverRequiredError
+from .inventory import READ_ONLY_QUERY_EXTRA
 from .schemas import (
     CaseSummaryResponse,
     CorrelationsResponse,
@@ -28,6 +31,8 @@ from .schemas import (
     FindingsResponse,
     GraphResponse,
     HealthResponse,
+    LookupRequest,
+    LookupResponse,
     ReviewRequest,
     ReviewResponse,
     SuggestionsResponse,
@@ -45,6 +50,21 @@ def get_correlation_source(request: Request) -> CorrelationSource:
     """The app's read-only correlation source, held on ``app.state``."""
     source: CorrelationSource = request.app.state.correlation_source
     return source
+
+
+def get_lookup_dispatcher(request: Request) -> IocLookupDispatcher:
+    """The case-independent IOC lookup dispatcher, held on ``app.state``.
+
+    Tests inject a dispatcher (via ``create_app(lookup_dispatcher=...)``). In a real deployment
+    none is injected, so the first ``/lookup`` request lazily builds one from the environment
+    (:meth:`IocLookupDispatcher.from_env`, R7 keys) and caches it on ``app.state`` for reuse. The
+    dispatcher owns NO database, case, or custody state — it only fans out to external sources.
+    """
+    dispatcher: IocLookupDispatcher | None = request.app.state.lookup_dispatcher
+    if dispatcher is None:
+        dispatcher = IocLookupDispatcher.from_env()
+        request.app.state.lookup_dispatcher = dispatcher
+    return dispatcher
 
 
 def _resolve_approver(request_approver: str | None, config: ApiConfig) -> str:
@@ -180,3 +200,34 @@ def review_suggestion(
         changed=outcome.changed,
         audit_recorded=outcome.audit_recorded,
     )
+
+
+@router.post(
+    "/lookup",
+    response_model=LookupResponse,
+    tags=["lookup"],
+    # NOT a write route. This POST mutates NO QAIF state — it queries external intel sources and
+    # returns their claims. The marker reclassifies it as a read/query for the single-write-route
+    # guard (see modules.api.inventory), so the API still has EXACTLY ONE write (the R6 review).
+    openapi_extra={READ_ONLY_QUERY_EXTRA: True},
+)
+def lookup_indicator(
+    body: LookupRequest,
+    dispatcher: IocLookupDispatcher = Depends(get_lookup_dispatcher),
+) -> LookupResponse:
+    """Case-independent IOC intel lookup — the ONE route that reaches OUTBOUND to third parties.
+
+    Unlike every case-read route (which only SELECTs from the QAIF database), this endpoint calls
+    external third-party APIs (reputation / OSINT / blockchain explorers) and returns their claims.
+    It is case-INDEPENDENT and writes NOTHING to QAIF: no case, no custody, no database row — it
+    only queries and reports. Every per-source result is stamped as an EXTERNAL-SOURCE CLAIM
+    (``tier=external-source-claim``, ``confirmed=false``), never confirmed evidence (R4-style tier
+    honesty at the lookup layer).
+
+    READ-ONLY intel only (R9): the dispatcher constructs ONLY read lookups — it has no Triage
+    submit/detonation path and never uploads a sample. This route is indicator lookup, never
+    sample submission. A malformed or unrecognized indicator returns ``recognized=false`` with an
+    explanatory ``note`` and no sources queried — a clean 200, never a 500 or a wrong-type guess.
+    """
+    result = dispatcher.lookup(body.indicator, type_override=body.type_override)
+    return LookupResponse.model_validate(result.to_dict())

@@ -1,10 +1,21 @@
 """Route inventory — the machine-checkable proof that the API has EXACTLY ONE write route.
 
-The whole platform value rests on the API being read-only except the single R6 review endpoint. This
-module walks the mounted routes and classifies each by whether it can change state (any of
-POST/PUT/PATCH/DELETE). :func:`assert_single_write_route` runs at app-construction time so a future
-edit that adds a second write route fails loudly at startup, not silently in production; the tests
-assert the same invariant against the built app.
+The whole platform value rests on the API being read-only except the single R6 review endpoint.
+This module walks the mounted routes and classifies each by whether it **mutates QAIF state** — a
+write to a case, custody, or the database — NOT by HTTP verb. That distinction matters: a POST is
+not automatically a write. The IOC-lookup endpoint (``POST /lookup``) only queries external
+third-party intelligence sources and writes NOTHING to QAIF, so despite its verb it is a read/query
+route, not a state change.
+
+Classification is verb-gated but marker-overridable, and the SAFE DEFAULT is "write": a route is a
+write iff it uses a state-changing verb (POST/PUT/PATCH/DELETE) AND it has NOT explicitly declared
+itself a read-only query (via :data:`READ_ONLY_QUERY_EXTRA` in its ``openapi_extra``). So a POST
+added without thought counts as a write and trips the guard; only a conscious, auditable opt-out
+reclassifies it. GET/HEAD/OPTIONS are always reads.
+
+:func:`assert_single_write_route` runs at app-construction time so a future edit that adds a second
+genuine write route fails loudly at startup, not silently in production; the tests assert the same
+invariant against the built app.
 """
 
 from __future__ import annotations
@@ -16,9 +27,17 @@ from typing import Any
 from starlette.applications import Starlette
 from starlette.routing import Route
 
-# The HTTP methods that can mutate state. HEAD/OPTIONS are auto-added by the framework and never
-# state-changing; GET is a read.
+# The HTTP verbs that CAN mutate state. HEAD/OPTIONS are auto-added by the framework and never
+# state-changing; GET is a read. A verb match is necessary but not sufficient — see below.
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+# The opt-out marker a route sets in its FastAPI ``openapi_extra`` to declare that, despite using a
+# state-changing verb, it mutates NO QAIF state (it only reads/queries — e.g. an outbound intel
+# lookup that writes to no case, custody, or DB). Setting this to ``True`` reclassifies the route as
+# a read/query, so it does not count toward the single-write-route budget. It is a deliberate,
+# auditable opt-out: the default for any write verb is "write". The ``x-`` prefix keeps it a valid,
+# clearly-custom OpenAPI extension key, so the intent is also visible in the published schema.
+READ_ONLY_QUERY_EXTRA = "x-qaif-read-only-query"
 
 # The framework's own auto-mounted GET routes (docs/schema). They are reads; excluded so the
 # inventory reflects the API's OWN surface.
@@ -27,11 +46,18 @@ _FRAMEWORK_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect",
 
 @dataclass(frozen=True)
 class RouteInfo:
-    """One mounted route: its path, its declared HTTP methods, and whether it can change state."""
+    """One mounted route: its path, its HTTP methods, and whether it mutates QAIF state.
+
+    ``state_changing`` is the authoritative verdict (verb-gated, marker-overridable).
+    ``read_only_query`` records WHY a write-verb route is nonetheless a read: it carried the
+    :data:`READ_ONLY_QUERY_EXTRA` opt-out (the ``POST /lookup`` intel endpoint). For a pure read
+    (GET) it is simply ``False`` — there was no verb to override.
+    """
 
     path: str
     methods: tuple[str, ...]
     state_changing: bool
+    read_only_query: bool = False
 
 
 def _walk(routes: Iterable[Any]) -> Iterable[Route]:
@@ -51,18 +77,39 @@ def _walk(routes: Iterable[Any]) -> Iterable[Route]:
             yield from _walk(route.routes)
 
 
-def route_inventory(app: Starlette) -> tuple[RouteInfo, ...]:
-    """Return every mounted HTTP route with its methods and a state-changing verdict.
+def _is_read_only_query(route: Route) -> bool:
+    """True iff *route* declared the :data:`READ_ONLY_QUERY_EXTRA` opt-out.
 
-    Framework docs/schema routes are excluded — the inventory is the API's own surface.
+    FastAPI's ``APIRoute`` (a ``Route`` subclass) exposes the endpoint's ``openapi_extra`` dict;
+    a plain Starlette route has no such attribute, in which case the route has made no opt-out and
+    this is ``False`` (the safe default: it stays classified by its verb).
+    """
+    extra = getattr(route, "openapi_extra", None) or {}
+    return bool(extra.get(READ_ONLY_QUERY_EXTRA))
+
+
+def route_inventory(app: Starlette) -> tuple[RouteInfo, ...]:
+    """Return every mounted HTTP route with its methods and a state-mutation verdict.
+
+    A route mutates QAIF state iff it uses a state-changing verb AND has not opted out as a
+    read-only query. Framework docs/schema routes are excluded — the inventory is the API's own
+    surface.
     """
     infos: list[RouteInfo] = []
     for route in _walk(app.routes):
         if route.methods is None or route.path in _FRAMEWORK_PATHS:
             continue
         methods = tuple(sorted(route.methods))
-        state_changing = bool(_STATE_CHANGING_METHODS & set(methods))
-        infos.append(RouteInfo(path=route.path, methods=methods, state_changing=state_changing))
+        uses_write_verb = bool(_STATE_CHANGING_METHODS & set(methods))
+        read_only_query = uses_write_verb and _is_read_only_query(route)
+        infos.append(
+            RouteInfo(
+                path=route.path,
+                methods=methods,
+                state_changing=uses_write_verb and not read_only_query,
+                read_only_query=read_only_query,
+            )
+        )
     return tuple(infos)
 
 

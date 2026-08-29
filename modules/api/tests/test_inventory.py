@@ -31,7 +31,15 @@ def test_every_other_route_is_a_read() -> None:
     app = _app()
     reads = [r for r in route_inventory(app) if not r.state_changing]
     assert reads, "there are read routes"
-    assert all(r.methods == ("GET",) for r in reads)
+    # Reads are GET, EXCEPT the outbound IOC lookup: a POST that mutates no QAIF state and so is
+    # explicitly classified read-only-query, not a write.
+    for r in reads:
+        if r.methods == ("GET",):
+            assert r.read_only_query is False
+        else:
+            assert r.path == "/lookup"
+            assert r.methods == ("POST",)
+            assert r.read_only_query is True
     # The nine documented reads (health + 8 case resources) are all present.
     paths = {r.path for r in reads}
     for expected in (

@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from core.db.session import engine_from_url, session_factory
+from modules.lookup.dispatcher import IocLookupDispatcher
 
 from .config import ApiConfig
 from .correlations import CorrelationSource, NullCorrelationSource
@@ -60,6 +61,7 @@ def create_app(
     read_session_factory: object | None = None,
     write_session_factory: object | None = None,
     correlation_source: CorrelationSource | None = None,
+    lookup_dispatcher: IocLookupDispatcher | None = None,
 ) -> FastAPI:
     """Build the ASGI app. Injected factories/source override those derived from ``config``.
 
@@ -67,6 +69,10 @@ def create_app(
     read/write database URLs when not injected; when a URL is absent and no factory is injected, the
     corresponding ``app.state`` slot is left ``None`` (valid for tests that override the session
     dependencies, invalid to actually serve that path).
+
+    ``lookup_dispatcher`` is the case-independent IOC lookup engine for ``POST /lookup``. Tests
+    inject one; when ``None``, it is built lazily from the environment on first use (that path does
+    OUTBOUND I/O and never touches QAIF state).
     """
     config = config or ApiConfig.from_env()
 
@@ -79,6 +85,7 @@ def create_app(
         config.write_database_url
     )
     app.state.correlation_source = correlation_source or NullCorrelationSource()
+    app.state.lookup_dispatcher = lookup_dispatcher
 
     if config.cors_origins:
         app.add_middleware(

@@ -17,9 +17,11 @@ The one write model, :class:`ReviewRequest`, records a human's decision on a sug
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from modules.lookup.detect import IndicatorType
 
 Tier = Literal["confirmed", "probabilistic"]
 ReviewDecision = Literal["approved", "rejected"]
@@ -267,3 +269,59 @@ class ReviewResponse(_Model):
     reviewed_at: datetime
     changed: bool
     audit_recorded: bool
+
+
+# -- IOC lookup (case-independent, read-only-of-QAIF, outbound) --------------
+
+
+class LookupRequest(_Model):
+    """A case-independent IOC lookup request. ``type_override`` forces the indicator's routing.
+
+    ``indicator`` is any raw indicator string (hash / IP / domain / URL / wallet / tx). When its
+    form is ambiguous or a Bitcoin txid must be distinguished from a SHA-256 hash, ``type_override``
+    pins the type; an unknown value is rejected as a 422 by the closed :class:`IndicatorType` enum,
+    never routed as a guess.
+    """
+
+    indicator: str
+    type_override: IndicatorType | None = None
+
+
+class LookupSourceResult(_Model):
+    """One external source's claim for the indicator — mirrors ``lookup.result.SourceResult``.
+
+    ``tier`` and ``confirmed`` are FIXED by the contract: every lookup payload is an
+    external-source CLAIM, never confirmed QAIF evidence (R4-style tier honesty at the lookup
+    layer). ``payload`` is the source's own serialized answer (``None`` on error/not-found);
+    ``error`` is REDACTED (R7) when ``status`` is ``error``.
+    """
+
+    source: str
+    family: str
+    queried_value: str
+    status: str
+    timestamp: str
+    # Fixed by the lookup contract — must equal ``lookup.result.EXTERNAL_CLAIM_TIER``.
+    tier: Literal["external-source-claim"] = "external-source-claim"
+    confirmed: Literal[False] = False
+    resolved_from: str | None = None
+    elapsed_ms: float = 0.0
+    payload: dict[str, Any] | None = None
+    error: str | None = None
+
+
+class LookupResponse(_Model):
+    """The unified lookup answer — mirrors ``lookup.result.LookupResult``.
+
+    ``recognized`` is ``False`` for an indicator whose type could not be determined; then
+    ``results`` is empty and ``note`` explains why (never a wrong-type guess, never a 500). Nothing
+    here is QAIF evidence: every per-source result is an external-source claim.
+    """
+
+    indicator: str
+    detected_type: str
+    detail: str
+    recognized: bool
+    note: str | None = None
+    elapsed_ms: float = 0.0
+    results: list[LookupSourceResult] = Field(default_factory=list)
