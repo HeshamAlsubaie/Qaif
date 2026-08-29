@@ -128,7 +128,7 @@ def test_match_is_select_only() -> None:
 
 
 def test_match_is_not_a_write_route() -> None:
-    """GET /match is a read: it does NOT join the two intentional writes (review + promote)."""
+    """GET /match is a read: it does NOT join the intentional writes (review/promote/open-case)."""
     client, _, _ = _client()
     app = client.app
 
@@ -136,6 +136,7 @@ def test_match_is_not_a_write_route() -> None:
     assert writes == {
         "/cases/{case_id}/suggestions/{suggestion_id}/review",
         "/cases/promote",
+        "/cases",
     }
 
     match_routes = [r for r in route_inventory(app) if r.path == "/match"]

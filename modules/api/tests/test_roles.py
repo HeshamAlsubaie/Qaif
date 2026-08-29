@@ -141,12 +141,13 @@ def test_reads_work_for_both_roles(role: str) -> None:
     assert client.get("/match", params={"indicator": "evil.example"}).status_code == 200
 
 
-# -- the two write routes stay EXACTLY two (a role gate, not a new route) ----
+# -- the role gate is not a new route (the write set is the intentional allowlist) --
 
 
-def test_write_route_count_is_still_two() -> None:
-    """Adding the role gate must NOT add a write route — still exactly {review, promote}."""
+def test_role_gate_adds_no_write_route() -> None:
+    """The role gate must NOT add a write route — the writes stay the intentional allowlist (which
+    Part 3b consciously grew to three: review + promote + open-case)."""
     case, rows = build_rows()
     client, _, _ = make_client(case=case, rows=rows)
     writes = assert_write_routes(client.app)  # type: ignore[arg-type]
-    assert len(writes) == 2
+    assert len(writes) == 3

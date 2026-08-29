@@ -24,6 +24,7 @@ from .errors import (
     ApproverRequiredError,
     CaseNotFoundError,
     ForbiddenRoleError,
+    OpenerRequiredError,
     PromoteError,
     PromoterRequiredError,
     ReadOnlyViolationError,
@@ -61,6 +62,7 @@ def _install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(SuggestionNotFoundError, not_found)
     app.add_exception_handler(ApproverRequiredError, unprocessable)
     app.add_exception_handler(PromoterRequiredError, unprocessable)
+    app.add_exception_handler(OpenerRequiredError, unprocessable)
     app.add_exception_handler(ForbiddenRoleError, forbidden)
     app.add_exception_handler(PromoteError, bad_request)
     app.add_exception_handler(ReadOnlyViolationError, internal)

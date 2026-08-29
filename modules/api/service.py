@@ -716,6 +716,107 @@ def promote_ioc(
     )
 
 
+# -- open a case: the THIRD audited write -----------------------------------
+
+_OPEN_CASE_AUDIT_ACTION = "case.open"
+
+
+@dataclass(frozen=True)
+class OpenCaseOutcome:
+    """The result of opening an empty case: the container + its genesis custody entry."""
+
+    case_id: int
+    title: str
+    opened_by: str
+    opened_at: datetime
+    reason: str
+    custody_entry_id: int
+    custody_action: str
+    custody_actor: str
+    custody_recorded_at: datetime
+    custody_details: str | None
+    custody_prev_hash: str
+    custody_entry_hash: str
+
+
+def open_case(
+    session: Session,
+    *,
+    title: str,
+    reason: str,
+    opener: str,
+    role: str,
+    now: datetime,
+) -> OpenCaseOutcome:
+    """Open an EMPTY, attributed case container — the THIRD audited write (R10). ATOMIC: ONE
+    transaction, committed only if EVERY step succeeds; ANY failure rolls the whole thing back (no
+    orphan case with no genesis custody, no genesis with no audit).
+
+    A DIFFERENT forensic act from promotion: promotion seals external lookup results as intel
+    evidence; this creates an empty container for investigation about to happen. It writes, all in
+    this transaction: (1) ONE case row (the title, opened_by = opener, opened_at = now UTC); (2) ONE
+    case-genesis custody entry via :func:`append_custody_entry` (NEVER a direct row) — the chain's
+    hash-linked, append-only origin recording who opened the case, when, and WHY (the reason), with
+    ``evidence_id IS NULL`` because no evidence exists yet; (3) an R10 audit row. NOTHING else — no
+    entities, evidence, or findings; those arrive later via 'add to case'. Commits last.
+
+    ``opened_by``/the custody actor stay the pure opener identity (a person); the audit records the
+    identity ANNOTATED with the authorizing role (:func:`_audit_actor`), plus the opening reason.
+    """
+    # 1. CASE — an empty container. A microsecond-precise human key keeps it unique.
+    case = Case(
+        case_number=f"CASE-{now.strftime('%Y%m%dT%H%M%S%f')}",
+        title=title,
+        classification="restricted",
+        opened_at=now,
+        opened_by=opener,
+    )
+    session.add(case)
+    session.flush()
+
+    # 2. GENESIS CUSTODY — the case's opening event (who/when/why), hash-linked and append-only.
+    # evidence_id=None ⇒ a case-scoped genesis chain; this is the point custody BEGINS for the case.
+    details = f"case opened: {reason}"
+    origin = append_custody_entry(
+        session,
+        evidence_id=None,
+        case_id=case.id,
+        action=CustodyAction.ACQUIRED,
+        actor=opener,
+        recorded_at=now,
+        details=details,
+    )
+
+    # 3. AUDIT (R10) — provenance: who opened the case, under what authority (role), and why.
+    record_audit(
+        session,
+        actor=_audit_actor(opener, role),
+        action=_OPEN_CASE_AUDIT_ACTION,
+        target=f"case:{case.id}",
+        case_id=case.id,
+        occurred_at=now,
+        details=(
+            f"title={title}; reason={reason}; opened_by={opener}; opened_at={now.isoformat()}"
+        ),
+    )
+
+    session.commit()
+    return OpenCaseOutcome(
+        case_id=case.id,
+        title=case.title,
+        opened_by=opener,
+        opened_at=now,
+        reason=reason,
+        custody_entry_id=origin.id,
+        custody_action=origin.action,
+        custody_actor=origin.actor,
+        custody_recorded_at=origin.recorded_at,
+        custody_details=origin.details,
+        custody_prev_hash=origin.prev_hash,
+        custody_entry_hash=origin.entry_hash,
+    )
+
+
 # -- crypto funds-flow trace (case read, SELECT-only) -----------------------
 
 # The trace's producing module and the reference evidence type it is anchored to. Trace entities

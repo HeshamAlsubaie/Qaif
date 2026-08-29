@@ -23,7 +23,12 @@ from . import serialize, service
 from .config import ApiConfig
 from .correlations import CorrelationSource
 from .db import read_session_dependency, write_session_dependency
-from .errors import ApproverRequiredError, ForbiddenRoleError, PromoterRequiredError
+from .errors import (
+    ApproverRequiredError,
+    ForbiddenRoleError,
+    OpenerRequiredError,
+    PromoterRequiredError,
+)
 from .inventory import READ_ONLY_QUERY_EXTRA
 from .schemas import (
     CaseSummaryResponse,
@@ -36,6 +41,9 @@ from .schemas import (
     LookupRequest,
     LookupResponse,
     MatchResponse,
+    OpenCaseCustodyOrigin,
+    OpenCaseRequest,
+    OpenCaseResponse,
     PromoteRequest,
     PromoteResponse,
     ReviewRequest,
@@ -110,16 +118,47 @@ def _resolve_promoter(
     raises a promote-specific 422 — never the approver error, and it does NOT depend on the
     AI-review approver knob being set.
     """
-    # 1. IAM seam: `promoter = <authenticated principal from request>` goes here once auth lands.
-    promoter = (
-        (request_promoter or "").strip() or (header_actor or "").strip() or config.promoter_identity
-    )
+    promoter = _resolve_investigator_identity(request_promoter, header_actor, config)
     if not promoter:
         raise PromoterRequiredError(
             "a case promotion must be attributable to an investigator (R10) — supply a promoter "
             "(the 'promoter' field or 'x-qaif-actor' header), or configure API_PROMOTER_IDENTITY"
         )
     return promoter
+
+
+def _resolve_investigator_identity(
+    request_value: str | None, header_actor: str | None, config: ApiConfig
+) -> str | None:
+    """The shared investigator-identity resolution behind :func:`_resolve_promoter` and
+    :func:`_resolve_opener` — the explicit request stand-in (a body field, else the ``x-qaif-actor``
+    header), else the server's configured identity (``API_PROMOTER_IDENTITY``). Returns ``None``
+    when nothing resolves, so each caller raises its OWN typed 'unattributable' error with its own
+    message.
+
+    IAM SEAM: when auth is wired, the identity IS the authenticated principal (the request's
+    verified session/JWT subject), resolved here and the request/header stand-ins ignored. Until
+    then there is no authenticated user, so we fall through to the stand-ins.
+    """
+    # IAM seam: `return <authenticated principal from request>` goes here once auth lands.
+    return (request_value or "").strip() or (header_actor or "").strip() or config.promoter_identity
+
+
+def _resolve_opener(request_opener: str | None, header_actor: str | None, config: ApiConfig) -> str:
+    """The R10 opener identity: the investigator who OPENS a case (``POST /cases``).
+
+    Resolved identically to the promoter (:func:`_resolve_investigator_identity`) — the opener is
+    just as much 'the investigator, their own identity' — but with its OWN error: a case cannot be
+    opened anonymously, so an unresolvable opener is a clean, open-case-specific 422.
+    """
+    opener = _resolve_investigator_identity(request_opener, header_actor, config)
+    if not opener:
+        raise OpenerRequiredError(
+            "a case cannot be opened anonymously — it must be attributable to an investigator "
+            "(R10) — supply an opener (the 'opener' field or 'x-qaif-actor' header), or configure "
+            "API_PROMOTER_IDENTITY"
+        )
+    return opener
 
 
 # The two access roles. Viewer is read-only (all reads, no writes); Investigator additionally holds
@@ -260,6 +299,59 @@ def get_report(
         case_id,
         correlation_source=source,
         generated_at=datetime.now(UTC),
+    )
+
+
+@router.post("/cases", response_model=OpenCaseResponse, tags=["case"])
+def open_case(
+    body: OpenCaseRequest,
+    session: Session = Depends(write_session_dependency),
+    config: ApiConfig = Depends(get_config),
+    x_qaif_actor: str | None = Header(default=None),
+    x_qaif_role: str | None = Header(default=None),
+) -> OpenCaseResponse:
+    """THE THIRD WRITE: open an EMPTY, attributed case container (R8/R10). The deliberate boundary
+    where investigation-under-custody begins.
+
+    A GENUINE write (write-scoped session, no read-only marker). DISTINCT from promote: promote
+    seals external lookup results as intel-snapshot evidence; this creates an empty container for
+    investigation about to happen — no entities, no evidence, no findings. It writes exactly a case
+    row, ONE case-genesis custody entry (who/when/why, hash-linked via ``append_custody_entry``),
+    and one R10 audit row, all in ONE transaction (see :func:`service.open_case`) — atomic, so a
+    failed custody append or audit rolls the whole thing back and no orphan case persists.
+
+    Investigator-only: a Viewer is refused with a 403 BEFORE any write (see
+    :func:`require_investigator`) — nothing is created. ``reason`` is MANDATORY (R10): a case
+    opened with no rationale is a forensic gap. The opener is the INVESTIGATOR opening the case —
+    their OWN identity (:func:`_resolve_opener`), never anonymous; it is the case's ``opened_by``
+    and the genesis custody actor, while the audit records that identity ANNOTATED with the role.
+    """
+    role = _resolve_role(x_qaif_role, config)
+    require_investigator(role)
+    opener = _resolve_opener(body.opener, x_qaif_actor, config)
+    outcome = service.open_case(
+        session,
+        title=body.title,
+        reason=body.reason,
+        opener=opener,
+        role=role,
+        now=datetime.now(UTC),
+    )
+    return OpenCaseResponse(
+        case_id=outcome.case_id,
+        title=outcome.title,
+        opened_by=outcome.opened_by,
+        opened_at=outcome.opened_at,
+        reason=outcome.reason,
+        custody_origin=OpenCaseCustodyOrigin(
+            custody_entry_id=outcome.custody_entry_id,
+            action=outcome.custody_action,
+            actor=outcome.custody_actor,
+            recorded_at=outcome.custody_recorded_at,
+            details=outcome.custody_details,
+            prev_hash=outcome.custody_prev_hash,
+            entry_hash=outcome.custody_entry_hash,
+        ),
     )
 
 

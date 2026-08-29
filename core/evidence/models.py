@@ -48,11 +48,15 @@ class CustodyAction(StrEnum):
 class ChainOfCustody(Base):
     """One append-only custody event: who did what, when, on which case/evidence (R10).
 
-    ``prev_hash`` and ``entry_hash`` form a per-evidence hash chain. ``entry_hash``
-    is ``sha256(prev_hash + canonical(content))``; the first entry's ``prev_hash``
-    is a defined, per-evidence genesis value (never NULL), so an attacker cannot
-    forge a new "first" entry. See :mod:`core.evidence.custody` for the exact
-    canonical serialization and :func:`core.evidence.custody.verify_chain`.
+    ``prev_hash`` and ``entry_hash`` form a hash chain. ``entry_hash`` is
+    ``sha256(prev_hash + canonical(content))``; the first entry's ``prev_hash`` is a
+    defined genesis value (never NULL), so an attacker cannot forge a new "first"
+    entry. Most chains are per-evidence (``evidence_id`` set). ``evidence_id`` is
+    NULL for a **case-genesis** entry — the case's own opening custody event (who
+    opened it, when, why), written before any evidence exists; it chains against the
+    per-case genesis instead. See :mod:`core.evidence.custody` for the canonical
+    serialization, :func:`core.evidence.custody.verify_chain` (evidence) and
+    :func:`core.evidence.custody.verify_case_chain` (case genesis).
     """
 
     __tablename__ = "chain_of_custody"
@@ -61,8 +65,10 @@ class ChainOfCustody(Base):
     case_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("cases.id", ondelete="RESTRICT"), nullable=False
     )
-    evidence_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("evidence.id", ondelete="RESTRICT"), nullable=False
+    # NULL for a case-genesis entry (the case-opening event, no evidence yet); an
+    # integer for the usual evidence-scoped custody entry.
+    evidence_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("evidence.id", ondelete="RESTRICT"), nullable=True
     )
     action: Mapped[str] = mapped_column(String(32), nullable=False)
     actor: Mapped[str] = mapped_column(String(255), nullable=False)

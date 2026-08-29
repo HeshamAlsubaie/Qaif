@@ -35,6 +35,15 @@ class PromoterRequiredError(ApiError):
     """
 
 
+class OpenerRequiredError(ApiError):
+    """A case-open request could not be attributed to an investigator (→ 422, R10).
+
+    A case cannot be opened anonymously — its genesis custody event must name who opened it. Mirrors
+    :class:`PromoterRequiredError` (same investigator-identity resolution) but for ``POST /cases``:
+    it fails when no opener can be resolved from auth, the request (field/header), or the configured
+    identity fallback."""
+
+
 class PromoteError(ApiError):
     """A promotion request is well-formed but cannot be honoured (→ 400).
 

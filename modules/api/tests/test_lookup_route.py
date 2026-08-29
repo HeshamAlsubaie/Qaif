@@ -202,12 +202,16 @@ def test_cve_flows_through_lookup_as_external_claims_and_keeps_single_write_rout
 
 
 def test_lookup_does_not_add_a_write_route() -> None:
-    """THE guard: /lookup is read-only-query; the writes stay EXACTLY {review, promote}."""
+    """THE guard: /lookup is read-only-query; the writes stay EXACTLY the three intentional ones."""
     app = create_app(config=ApiConfig())
 
-    # The construction-time guard passes and returns the two intentional writes.
+    # The construction-time guard passes and returns the three intentional writes.
     writes = assert_write_routes(app)
-    assert {r.path for r in writes} == INTENTIONAL_WRITE_PATHS == {_REVIEW_PATH, "/cases/promote"}
+    assert (
+        {r.path for r in writes}
+        == INTENTIONAL_WRITE_PATHS
+        == {_REVIEW_PATH, "/cases/promote", "/cases"}
+    )
 
     assert {r.path for r in state_changing_routes(app)} == INTENTIONAL_WRITE_PATHS
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from modules.lookup.detect import IndicatorType
 
@@ -617,3 +617,66 @@ class PromoteResponse(_Model):
     sha256: str
     finding_count: int
     custody_started: Literal[True] = True
+
+
+# -- open a case (the THIRD audited write; POST /cases) ----------------------
+
+# A non-empty, whitespace-stripped string: "   " is rejected as empty (→ 422), so a blank title or
+# reason can never masquerade as present. Used for the two mandatory open-case fields.
+_NonBlankStr = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
+]
+
+
+class OpenCaseRequest(_Model):
+    """Open an EMPTY, attributed case container — the deliberate boundary where
+    investigation-under-custody begins. Distinct from promote: this creates a container for
+    investigation about to happen; it seals NO evidence.
+
+    ``reason`` is MANDATORY (R10): a case opened with no stated rationale is a forensic gap.
+    ``title`` and ``reason`` are both non-blank. ``opener`` is the investigator opening the case
+    (their own identity, R10); it may instead arrive via the ``x-qaif-actor`` header or fall back to
+    the server's configured identity — resolved exactly like the promoter. A case cannot be opened
+    anonymously: if no opener resolves, the request is a 422."""
+
+    title: _NonBlankStr
+    reason: _NonBlankStr = Field(
+        description="WHY this case is being opened — the opening rationale (R10 provenance)."
+    )
+    opener: str | None = Field(
+        default=None,
+        description=(
+            "The investigator opening this case (R10). Stand-in for the authenticated principal "
+            "until IAM/auth is wired; may also be supplied via the 'x-qaif-actor' header, or fall "
+            "back to the server's configured promoter identity."
+        ),
+    )
+
+
+class OpenCaseCustodyOrigin(_Model):
+    """The case's GENESIS custody entry — its first, hash-linked custody event. Returned so the
+    caller can confirm the genesis is recorded and verify its hash. There is no ``evidence_id``:
+    this is a case-scoped event that precedes any evidence."""
+
+    custody_entry_id: int
+    action: str
+    actor: str
+    recorded_at: datetime
+    details: str | None
+    prev_hash: str
+    entry_hash: str
+
+
+class OpenCaseResponse(_Model):
+    """The result of opening a case: the empty container + its genesis custody event.
+
+    ``opened_by`` is the opener identity (a person); ``reason`` is the recorded opening rationale;
+    ``custody_origin`` is the single genesis entry (who/when/why, hash-linked). No entities, no
+    evidence, no findings are created — those arrive later via 'add to case'."""
+
+    case_id: int
+    title: str
+    opened_by: str
+    opened_at: datetime
+    reason: str
+    custody_origin: OpenCaseCustodyOrigin
