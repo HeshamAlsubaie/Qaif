@@ -9,8 +9,10 @@ API's typed errors, which the app maps to clean HTTP status codes.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 from sqlalchemy import ColumnElement, Select, or_, select
@@ -19,6 +21,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Session
 from core.audit.log import record_audit
 from core.cases.models import Case
 from core.contracts import tier_for_confidence
+from core.contracts.common import zone_provenance
 from core.db.models import (
     AiSuggestion,
     Entity,
@@ -27,6 +30,8 @@ from core.db.models import (
     ProbabilisticFinding,
     Relationship,
 )
+from core.evidence.custody import append_custody_entry
+from core.evidence.models import CustodyAction
 from modules.correlation.timeline import (
     CorrelationTimelineModule,
     PostgresTimelineSource,
@@ -34,11 +39,12 @@ from modules.correlation.timeline import (
     TimelineResult,
 )
 from modules.lookup.detect import detect
+from modules.lookup.result import STATUS_OK
 from modules.report import CaseData, CaseReader, ReportCaseModule, default_meta
 from modules.report.errors import CaseNotFoundError as ReportCaseNotFoundError
 
 from .correlations import CorrelationSource, CorrelationView
-from .errors import CaseNotFoundError, SuggestionNotFoundError
+from .errors import CaseNotFoundError, PromoteError, SuggestionNotFoundError
 from .serialize import correlation_report_items, timeline_report_items
 
 # The audit action recorded for every review decision (R10). Stable regardless of the decision;
@@ -463,6 +469,238 @@ def match_indicator(session: Session, indicator: str) -> MatchResult:
         normalized=normalized,
         detected_type=detected_type,
         matches=tuple(matches),
+    )
+
+
+# -- promote-to-case: the SECOND audited write ------------------------------
+
+_PROMOTE_MODULE = "lookup.ioc"
+_PROMOTE_AUDIT_ACTION = "case.promote_ioc"
+_INTEL_SNAPSHOT_TYPE = "intel-snapshot"
+_TZ_UTC = "UTC"
+# A promoted indicator/finding is a LEAD, not proven — a non-null confidence ⇒ probabilistic (R4).
+_PROMOTED_LEAD_CONFIDENCE = 0.5
+
+# detect.py indicator type → canonical entity type (CLAUDE.md §5). A type absent here has no
+# canonical entity type, so its indicator cannot be ingested as an entity — promotion is rejected
+# (PromoteError → 400) rather than inventing a local entity type.
+_ENTITY_TYPE_FOR_DETECTED: dict[str, str] = {
+    "file_hash": "FileHash",
+    "ip": "IP",
+    "domain": "Domain",
+    "url": "URL",
+    "eth_address": "Wallet",
+    "btc_address": "Wallet",
+    "eth_tx": "Transaction",
+    "btc_tx": "Transaction",
+}
+
+
+@dataclass(frozen=True)
+class PromoteOutcome:
+    """The result of a promotion: the case it landed in + the sealed evidence/custody it started."""
+
+    case_id: int
+    created: bool
+    entity_id: int
+    evidence_id: int
+    sha256: str
+    finding_count: int
+    custody_started: bool
+
+
+def _canonical_snapshot(lookup_results: list[dict[str, Any]]) -> bytes:
+    """Canonical JSON of the source results (sorted keys, no whitespace) — the EXACT bytes we
+    SHA-256 to seal 'exactly what the sources claimed, unaltered since promotion' (R2)."""
+    return json.dumps(
+        lookup_results, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    ).encode("utf-8")
+
+
+def promote_ioc(
+    session: Session,
+    *,
+    indicator: str,
+    detected_type: str | None,
+    lookup_results: list[dict[str, Any]],
+    lookup_performed_at: datetime,
+    mode: str,
+    new_title: str | None,
+    existing_case_id: int | None,
+    promoter: str,
+    now: datetime,
+) -> PromoteOutcome:
+    """Promote an IOC lookup into a case — the SECOND audited write (R10). ATOMIC: ONE transaction,
+    committed only if EVERY step succeeds; ANY failure rolls the whole thing back (no half-created
+    case, orphan evidence, or partial custody). Custody BEGINS here — casual lookups carry none.
+
+    Ingests, all in this transaction: (1) the case (new, or an existing one that must exist → 404);
+    (2) the indicator as a PROBABILISTIC entity — a lead, not confirmed (R4) — get-or-created by
+    (case, normalized_value) so re-promote is idempotent; (3) an ``intel-snapshot`` Evidence whose
+    SHA-256 seals the canonical source-result snapshot (R2), honestly typed as a claim record (not a
+    seized artifact), idempotent by (case, sha256), with ONE ACQUIRED custody origin (R3, via
+    :func:`append_custody_entry` — never a direct ChainOfCustody write); (4) a PROBABILISTIC finding
+    per meaningful (``ok``) source hit, each CITING that snapshot (R4 — external claims, never
+    confirmed by promotion); (5) an R10 audit row with full provenance. Commits last.
+    """
+    normalized, redetected = _normalize_indicator(indicator)
+    effective_type = detected_type or redetected
+    entity_type = _ENTITY_TYPE_FOR_DETECTED.get(effective_type or "")
+    if entity_type is None:
+        raise PromoteError(
+            f"cannot promote an indicator of type {effective_type!r}: it has no canonical entity "
+            "type (promotion supports file-hash / ip / domain / url / wallet / transaction "
+            "indicators)"
+        )
+    performed_at = (
+        lookup_performed_at
+        if lookup_performed_at.tzinfo is not None
+        else lookup_performed_at.replace(tzinfo=UTC)
+    )
+
+    content = _canonical_snapshot(lookup_results)
+    sha256 = hashlib.sha256(content).hexdigest()
+    sources = sorted({str(r.get("source")) for r in lookup_results if r.get("source")})
+
+    # 1. CASE — load the existing one (404 if absent) or open a new one.
+    if mode == "existing":
+        assert existing_case_id is not None
+        case = session.get(Case, existing_case_id)
+        if case is None:
+            raise CaseNotFoundError(f"case {existing_case_id} does not exist")
+        created = False
+    else:
+        assert new_title is not None
+        case = Case(
+            # Microsecond timestamp + a snapshot-hash fragment keeps the human key unique (R2 seal).
+            case_number=f"IOC-{now.strftime('%Y%m%dT%H%M%S%f')}-{sha256[:6]}",
+            title=new_title,
+            classification="restricted",
+            opened_at=now,
+            opened_by=promoter,
+        )
+        session.add(case)
+        session.flush()
+        created = True
+    case_id = case.id
+
+    # 2. INDICATOR ENTITY — a probabilistic LEAD (R4). Idempotent by (case, normalized_value).
+    entity = session.scalar(
+        select(Entity).where(Entity.case_id == case_id, Entity.normalized_value == normalized)
+    )
+    if entity is None:
+        entity = Entity(
+            case_id=case_id,
+            entity_type=entity_type,
+            value=indicator.strip(),
+            normalized_value=normalized,
+            first_seen=now,
+            first_seen_original_tz=_TZ_UTC,
+            last_seen=now,
+            last_seen_original_tz=_TZ_UTC,
+            source_module=_PROMOTE_MODULE,
+            attributes={"promoted_from_lookup": True, "detected_type": effective_type},
+            confidence=_PROMOTED_LEAD_CONFIDENCE,  # non-null ⇒ probabilistic (R4)
+        )
+        session.add(entity)
+        session.flush()
+
+    # 3. INTEL-SNAPSHOT EVIDENCE — sealed by SHA-256 (R2), custody STARTS with ACQUIRED (R3).
+    # Idempotent by (case, sha256): a re-promote finds the same snapshot and never re-seals custody.
+    evidence = session.scalar(
+        select(Evidence).where(Evidence.case_id == case_id, Evidence.sha256 == sha256)
+    )
+    if evidence is None:
+        evidence = Evidence(
+            case_id=case_id,
+            original_filename=f"ioc-lookup-{sha256[:12]}.intel.json",
+            evidence_type=_INTEL_SNAPSHOT_TYPE,  # a claim record, NOT a seized artifact — honest
+            sha256=sha256,
+            size_bytes=len(content),
+            storage_uri=f"intel-snapshot://{sha256}",
+            storage_version_id=f"ver-{sha256[:8]}",
+            acquired_at=now,
+            acquired_at_original_tz=_TZ_UTC,
+            acquired_by=promoter,
+            source_description=(
+                f"QAIF IOC lookup snapshot for {indicator} — external source claims "
+                f"({', '.join(sources) or 'none'}) retrieved {performed_at.isoformat()}"
+            ),
+        )
+        session.add(evidence)
+        session.flush()
+        # ONE clean ACQUIRED origin — QAIF captured claims, it did not analyze (no ANALYZED here).
+        append_custody_entry(
+            session,
+            evidence_id=evidence.id,
+            case_id=case_id,
+            action=CustodyAction.ACQUIRED,
+            actor=promoter,
+            recorded_at=now,
+        )
+
+    # 4. FINDINGS — a PROBABILISTIC finding per meaningful hit, each CITING the snapshot (R4).
+    finding_count = 0
+    for result in lookup_results:
+        if result.get("status") != STATUS_OK:
+            continue  # only sources that actually HAD data become a lead finding
+        source = str(result.get("source") or "source")
+        family = str(result.get("family") or "external")
+        title = f"[IOC lookup] {source} reports data on {indicator}"
+        finding_count += 1
+        existing_finding = session.scalar(
+            select(ProbabilisticFinding).where(
+                ProbabilisticFinding.case_id == case_id, ProbabilisticFinding.title == title
+            )
+        )
+        if existing_finding is None:
+            session.add(
+                ProbabilisticFinding(
+                    case_id=case_id,
+                    evidence_id=evidence.id,
+                    module_id=_PROMOTE_MODULE,
+                    severity="medium",
+                    title=title,
+                    description=(
+                        f"{source} ({family}) returned a result for {indicator} in an IOC lookup "
+                        f"retrieved {performed_at.isoformat()}. External-source claim reported "
+                        f"verbatim — a lead, not confirmed QAIF evidence."
+                    ),
+                    observed_at=performed_at,
+                    observed_at_original_tz=zone_provenance(performed_at),
+                    confidence=_PROMOTED_LEAD_CONFIDENCE,
+                    method_description=f"IOC lookup fan-out to external source {source}",
+                    limitations="external-source claim; not confirmed by QAIF; a lead pending "
+                    "analysis",
+                )
+            )
+
+    # 5. AUDIT (R10) — full provenance: searched → sources claimed → operator opened case → sealed.
+    record_audit(
+        session,
+        actor=promoter,
+        action=_PROMOTE_AUDIT_ACTION,
+        target=f"case:{case_id}",
+        case_id=case_id,
+        occurred_at=now,
+        details=(
+            f"indicator={indicator}; detected_type={effective_type}; "
+            f"target={'existing' if mode == 'existing' else 'new'} case_id={case_id}; "
+            f"sources=[{', '.join(sources)}]; lookup_performed_at={performed_at.isoformat()}; "
+            f"promoted_at={now.isoformat()}; entity_id={entity.id}; evidence_id={evidence.id}; "
+            f"sha256={sha256}"
+        ),
+    )
+
+    session.commit()
+    return PromoteOutcome(
+        case_id=case_id,
+        created=created,
+        entity_id=entity.id,
+        evidence_id=evidence.id,
+        sha256=sha256,
+        finding_count=finding_count,
+        custody_started=True,
     )
 
 

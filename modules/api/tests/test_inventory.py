@@ -1,4 +1,4 @@
-"""The whole-API contract: EXACTLY ONE state-changing route, and it is the R6 review endpoint."""
+"""The whole-API contract: EXACTLY the two intentional, audited write routes (review + promote)."""
 
 from __future__ import annotations
 
@@ -6,25 +6,27 @@ import pytest
 
 from modules.api import (
     ApiConfig,
-    assert_single_write_route,
+    assert_write_routes,
     create_app,
     route_inventory,
     state_changing_routes,
 )
-from modules.api.inventory import RouteInfo
+from modules.api.inventory import INTENTIONAL_WRITE_PATHS
+
+_REVIEW = "/cases/{case_id}/suggestions/{suggestion_id}/review"
+_PROMOTE = "/cases/promote"
 
 
 def _app():
     return create_app(config=ApiConfig())
 
 
-def test_exactly_one_state_changing_route() -> None:
+def test_exactly_the_two_state_changing_routes() -> None:
     app = _app()
     writes = state_changing_routes(app)
-    assert len(writes) == 1
-    (write,) = writes
-    assert write.path == "/cases/{case_id}/suggestions/{suggestion_id}/review"
-    assert write.methods == ("POST",)
+    assert {r.path for r in writes} == {_REVIEW, _PROMOTE} == INTENTIONAL_WRITE_PATHS
+    assert all(r.methods == ("POST",) for r in writes)
+    assert len(writes) == 2
 
 
 def test_every_other_route_is_a_read() -> None:
@@ -40,7 +42,7 @@ def test_every_other_route_is_a_read() -> None:
             assert r.path == "/lookup"
             assert r.methods == ("POST",)
             assert r.read_only_query is True
-    # The documented reads (health + 8 case resources + cross-case /search) are all present.
+    # The documented reads (health + 8 case resources + cross-case /search + /match) are present.
     paths = {r.path for r in reads}
     for expected in (
         "/healthz",
@@ -53,17 +55,19 @@ def test_every_other_route_is_a_read() -> None:
         "/cases/{case_id}/suggestions",
         "/cases/{case_id}/report",
         "/search",
+        "/match",
     ):
         assert expected in paths
 
 
-def test_assert_single_write_route_returns_the_write() -> None:
-    write = assert_single_write_route(_app())
-    assert isinstance(write, RouteInfo)
-    assert write.state_changing is True
+def test_assert_write_routes_returns_both_intentional_writes() -> None:
+    writes = assert_write_routes(_app())
+    assert {r.path for r in writes} == INTENTIONAL_WRITE_PATHS
+    assert all(w.state_changing is True for w in writes)
 
 
-def test_assert_fails_when_a_second_write_route_is_added() -> None:
+def test_assert_fails_when_a_THIRD_unplanned_write_route_is_added() -> None:
+    """The guard still protects: a third, unallowlisted write route fails loudly."""
     app = _app()
 
     @app.post("/cases/{case_id}/tamper")
@@ -71,4 +75,12 @@ def test_assert_fails_when_a_second_write_route_is_added() -> None:
         return {}
 
     with pytest.raises(AssertionError):
-        assert_single_write_route(app)
+        assert_write_routes(app)
+
+
+def test_assert_fails_when_an_intentional_write_route_goes_missing() -> None:
+    """The guard is exact, not a lower bound: dropping a known write also fails (fewer than two)."""
+    from starlette.applications import Starlette
+
+    with pytest.raises(AssertionError):
+        assert_write_routes(Starlette())

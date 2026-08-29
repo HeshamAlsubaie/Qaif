@@ -12,6 +12,12 @@ read from the environment, never hardcoded. Two database URLs are kept deliberat
 omits an explicit ``approver``. It exists so that, before real auth, a review is still attributable
 (R10); when JWT auth lands, the identity comes from the authenticated session and this default is
 unused — only the *source* changes, never the recorded data.
+
+``promoter_identity`` is the analogous FALLBACK for the case-promotion investigator — a SEPARATE
+knob (``API_PROMOTER_IDENTITY``), deliberately distinct from ``approver_identity``: promotion is an
+investigator opening a case from their own work, not a human approving an AI claim, so the two
+identities must never be conflated. Like the approver, when JWT auth lands the promoter is the
+authenticated principal and this default is unused.
 """
 
 from __future__ import annotations
@@ -38,12 +44,15 @@ class ApiConfig:
       write). Either may be ``None`` when the app is wired with injected session factories (tests).
     * ``cors_origins`` — allowed browser origins for the local frontend.
     * ``approver_identity`` — the fallback approver id used when a review omits one (R6/R10).
+    * ``promoter_identity`` — the fallback investigator id used when a promotion omits one (R10).
+      A SEPARATE knob from ``approver_identity`` (see module docstring).
     """
 
     read_database_url: str | None = None
     write_database_url: str | None = None
     cors_origins: tuple[str, ...] = field(default_factory=lambda: DEFAULT_CORS_ORIGINS)
     approver_identity: str | None = None
+    promoter_identity: str | None = None
 
     @classmethod
     def from_env(cls) -> ApiConfig:
@@ -62,4 +71,5 @@ class ApiConfig:
             write_database_url=app_url,
             cors_origins=origins or DEFAULT_CORS_ORIGINS,
             approver_identity=(os.environ.get("API_APPROVER_IDENTITY") or "").strip() or None,
+            promoter_identity=(os.environ.get("API_PROMOTER_IDENTITY") or "").strip() or None,
         )

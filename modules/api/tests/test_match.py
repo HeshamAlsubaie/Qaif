@@ -124,17 +124,19 @@ def test_match_is_select_only() -> None:
     assert writer.added == []
 
 
-# -- single-write-route invariant --------------------------------------------
+# -- write-route invariant ---------------------------------------------------
 
 
-def test_match_keeps_single_write_route() -> None:
-    """Adding GET /match keeps EXACTLY ONE state-changing route (the R6 review). It is a read."""
+def test_match_is_not_a_write_route() -> None:
+    """GET /match is a read: it does NOT join the two intentional writes (review + promote)."""
     client, _, _ = _client()
     app = client.app
 
-    writes = state_changing_routes(app)
-    assert len(writes) == 1
-    assert writes[0].path == "/cases/{case_id}/suggestions/{suggestion_id}/review"
+    writes = {r.path for r in state_changing_routes(app)}
+    assert writes == {
+        "/cases/{case_id}/suggestions/{suggestion_id}/review",
+        "/cases/promote",
+    }
 
     match_routes = [r for r in route_inventory(app) if r.path == "/match"]
     assert len(match_routes) == 1

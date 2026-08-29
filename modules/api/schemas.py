@@ -17,7 +17,7 @@ The one write model, :class:`ReviewRequest`, records a human's decision on a sug
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -556,3 +556,64 @@ class MatchResponse(_Model):
     detected_type: str | None
     match_count: int
     matches: list[MatchEntityHit] = Field(default_factory=list)
+
+
+# -- promote-to-case (the SECOND audited write; POST /cases/promote) ---------
+
+
+class PromoteTargetNew(_Model):
+    """Open a NEW case for this investigation."""
+
+    mode: Literal["new"]
+    title: str = Field(min_length=1, max_length=512)
+
+
+class PromoteTargetExisting(_Model):
+    """Augment an EXISTING case (404 if it does not exist)."""
+
+    mode: Literal["existing"]
+    case_id: int
+
+
+# Discriminated on ``mode`` so a malformed target is a clean 422, never an ambiguous parse.
+PromoteTarget = Annotated[PromoteTargetNew | PromoteTargetExisting, Field(discriminator="mode")]
+
+
+class PromoteRequest(_Model):
+    """Promote an IOC lookup into a case — the operator's deliberate 'open a case' decision.
+
+    ``lookup_results`` are the per-source results from ``POST /lookup`` (external-source claims),
+    snapshotted and SHA-256-sealed as intel-snapshot evidence. ``lookup_performed_at`` is when the
+    lookup was retrieved (provenance). ``detected_type`` is the client's detected type; the server
+    re-normalizes the indicator (via detect.py, same as ``/match``) and derives the entity type."""
+
+    indicator: str = Field(min_length=1, max_length=512)
+    detected_type: str | None = None
+    lookup_results: list[LookupSourceResult] = Field(default_factory=list)
+    lookup_performed_at: datetime
+    target: PromoteTarget
+    promoter: str | None = Field(
+        default=None,
+        description=(
+            "The investigator opening this case (R10). Stand-in for the authenticated principal "
+            "until IAM/auth is wired; may also be supplied via the 'x-qaif-actor' header, or fall "
+            "back to the server's configured promoter identity."
+        ),
+    )
+
+
+class PromoteResponse(_Model):
+    """The promotion result: the case it landed in, and the sealed evidence + custody it started.
+
+    ``created`` is ``True`` when a NEW case was opened (``False`` when an existing case was
+    augmented). ``sha256`` is the seal over the canonical source-result snapshot (R2).
+    ``custody_started`` is always ``True`` — custody BEGINS at promotion, an ACQUIRED origin (R3);
+    casual lookups carry none."""
+
+    case_id: int
+    created: bool
+    entity_id: int
+    evidence_id: int
+    sha256: str
+    finding_count: int
+    custody_started: Literal[True] = True

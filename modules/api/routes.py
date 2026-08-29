@@ -3,9 +3,9 @@ external query (``/lookup``), and the ONE audited write (R6 suggestion review).
 
 Handlers are deliberately thin — they resolve dependencies, call the service layer, and serialize.
 Every case-read and the search handler depend on the guarded read session
-(:func:`read_session_dependency`); ONLY the review handler depends on the write session. Typed
-domain errors raised here (case/suggestion not found, approver required) are mapped to clean status
-codes by the app's exception handlers, so no handler constructs a 500.
+(:func:`read_session_dependency`); ONLY the review and promote handlers depend on the write session.
+Typed domain errors raised here (case/suggestion not found, approver required, promoter required)
+are mapped to clean status codes by the app's exception handlers, so no handler constructs a 500.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
@@ -23,7 +23,7 @@ from . import serialize, service
 from .config import ApiConfig
 from .correlations import CorrelationSource
 from .db import read_session_dependency, write_session_dependency
-from .errors import ApproverRequiredError
+from .errors import ApproverRequiredError, PromoterRequiredError
 from .inventory import READ_ONLY_QUERY_EXTRA
 from .schemas import (
     CaseSummaryResponse,
@@ -36,6 +36,8 @@ from .schemas import (
     LookupRequest,
     LookupResponse,
     MatchResponse,
+    PromoteRequest,
+    PromoteResponse,
     ReviewRequest,
     ReviewResponse,
     SearchResponse,
@@ -84,6 +86,40 @@ def _resolve_approver(request_approver: str | None, config: ApiConfig) -> str:
             "attributable to a human (R6/R10)"
         )
     return approver
+
+
+def _resolve_promoter(
+    request_promoter: str | None, header_actor: str | None, config: ApiConfig
+) -> str:
+    """The R10 promoter identity: the investigator who opens a case from their own investigation.
+
+    This is NOT the R6 AI-review approver — promotion approves no AI claim, it opens a case — so it
+    is resolved from its OWN sources and never touches ``API_APPROVER_IDENTITY``.
+
+    Resolution order, most authoritative first:
+
+    1. IAM SEAM — when auth is wired, the promoter IS the authenticated principal (the request's
+       verified session/JWT subject), resolved here and the request/header stand-ins ignored.
+       Until then there is no authenticated user, so we fall through.
+    2. The explicit request stand-in: the body's ``promoter`` field, else the ``x-qaif-actor``
+       header. This is how a caller attributes the promotion TODAY, before auth exists.
+    3. The server's configured promoter default (``API_PROMOTER_IDENTITY``) — a single-operator
+       deployment convenience so promotion stays attributable without per-request wiring.
+
+    A promotion MUST be attributable to a human (R10); if none of the above yields an identity this
+    raises a promote-specific 422 — never the approver error, and it does NOT depend on the
+    AI-review approver knob being set.
+    """
+    # 1. IAM seam: `promoter = <authenticated principal from request>` goes here once auth lands.
+    promoter = (
+        (request_promoter or "").strip() or (header_actor or "").strip() or config.promoter_identity
+    )
+    if not promoter:
+        raise PromoterRequiredError(
+            "a case promotion must be attributable to an investigator (R10) — supply a promoter "
+            "(the 'promoter' field or 'x-qaif-actor' header), or configure API_PROMOTER_IDENTITY"
+        )
+    return promoter
 
 
 router = APIRouter()
@@ -221,6 +257,61 @@ def review_suggestion(
         reviewed_at=outcome.reviewed_at,
         changed=outcome.changed,
         audit_recorded=outcome.audit_recorded,
+    )
+
+
+@router.post("/cases/promote", response_model=PromoteResponse, tags=["promote"])
+def promote_to_case(
+    body: PromoteRequest,
+    session: Session = Depends(write_session_dependency),
+    config: ApiConfig = Depends(get_config),
+    x_qaif_actor: str | None = Header(default=None),
+) -> PromoteResponse:
+    """THE SECOND WRITE: promote an IOC lookup into a case, under chain of custody (R2/R3/R4/R10).
+
+    A GENUINE write — it creates/augments a case, an ``intel-snapshot`` Evidence, its ACQUIRED
+    custody origin, the indicator entity, and probabilistic lead findings, then one R10 audit row.
+    It does NOT set the read-only-query marker (unlike ``/lookup``): it truly mutates QAIF state, so
+    it counts as a real write. Uses the write-scoped session (rolls back on any error).
+
+    ATOMIC: the whole promotion is ONE transaction (see :func:`service.promote_ioc`) — all steps
+    succeed and commit, or ANY failure rolls everything back. Custody BEGINS here (casual lookups
+    carry none); the indicator and findings are PROBABILISTIC leads (R4), never confirmed by
+    promotion. A ``new`` target opens a case; an ``existing`` target that is unknown is a 404; an
+    indicator with no canonical entity type is a 400.
+
+    The promoter is the INVESTIGATOR opening the case — their OWN identity
+    (:func:`_resolve_promoter` from auth/request/config), NOT the R6 AI-review approver. It becomes
+    the case's ``opened_by``, the ACQUIRED custody actor, and the R10 audit actor (all set in
+    :func:`service.promote_ioc`). A promotion with no resolvable promoter is a clean 422,
+    independent of the approver knob.
+    """
+    promoter = _resolve_promoter(body.promoter, x_qaif_actor, config)
+    target = body.target
+    if target.mode == "existing":
+        mode, new_title, existing_case_id = "existing", None, target.case_id
+    else:
+        mode, new_title, existing_case_id = "new", target.title, None
+
+    outcome = service.promote_ioc(
+        session,
+        indicator=body.indicator,
+        detected_type=body.detected_type,
+        lookup_results=[r.model_dump(mode="json") for r in body.lookup_results],
+        lookup_performed_at=body.lookup_performed_at,
+        mode=mode,
+        new_title=new_title,
+        existing_case_id=existing_case_id,
+        promoter=promoter,
+        now=datetime.now(UTC),
+    )
+    return PromoteResponse(
+        case_id=outcome.case_id,
+        created=outcome.created,
+        entity_id=outcome.entity_id,
+        evidence_id=outcome.evidence_id,
+        sha256=outcome.sha256,
+        finding_count=outcome.finding_count,
     )
 
 

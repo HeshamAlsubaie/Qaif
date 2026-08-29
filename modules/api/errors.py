@@ -25,5 +25,22 @@ class ApproverRequiredError(ApiError):
     """A review was submitted with no approver and no configured fallback identity (→ 422, R6)."""
 
 
+class PromoterRequiredError(ApiError):
+    """A promotion could not be attributed to an investigator (→ 422, R10).
+
+    Distinct from :class:`ApproverRequiredError`: promotion is the INVESTIGATOR opening a case from
+    their own work, not a human approving an AI claim. So it is unrelated to the AI-review approver
+    knob (``API_APPROVER_IDENTITY``) — it fails ONLY when no promoter can be resolved from auth, the
+    request (field/header), or the promoter default, and carries its own promote-specific message.
+    """
+
+
+class PromoteError(ApiError):
+    """A promotion request is well-formed but cannot be honoured (→ 400).
+
+    E.g. the indicator has no canonical entity type, so it cannot be ingested as an entity. It is a
+    client-correctable request problem, distinct from a missing case (404) or a bug (500)."""
+
+
 class ReadOnlyViolationError(ApiError):
     """A session on the read path attempted to flush a write — a bug the guard refuses (R5)."""

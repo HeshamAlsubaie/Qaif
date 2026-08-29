@@ -23,10 +23,12 @@ from .correlations import CorrelationSource, NullCorrelationSource
 from .errors import (
     ApproverRequiredError,
     CaseNotFoundError,
+    PromoteError,
+    PromoterRequiredError,
     ReadOnlyViolationError,
     SuggestionNotFoundError,
 )
-from .inventory import assert_single_write_route
+from .inventory import assert_write_routes
 from .routes import router
 
 _TITLE = "QAIF Case API"
@@ -44,6 +46,9 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def unprocessable(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
+    async def bad_request(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
     async def internal(request: Request, exc: Exception) -> JSONResponse:
         # Never leak internals: a bug — including a read-path write attempt — is a generic 500.
         return JSONResponse(status_code=500, content={"detail": "internal server error"})
@@ -51,6 +56,8 @@ def _install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(CaseNotFoundError, not_found)
     app.add_exception_handler(SuggestionNotFoundError, not_found)
     app.add_exception_handler(ApproverRequiredError, unprocessable)
+    app.add_exception_handler(PromoterRequiredError, unprocessable)
+    app.add_exception_handler(PromoteError, bad_request)
     app.add_exception_handler(ReadOnlyViolationError, internal)
     app.add_exception_handler(Exception, internal)
 
@@ -98,8 +105,9 @@ def create_app(
     _install_error_handlers(app)
     app.include_router(router)
 
-    # The whole contract in one line: build fails if a second write route ever appears.
-    assert_single_write_route(app)
+    # The whole contract in one line: build fails if the write routes are ever anything other than
+    # the two intentional, audited ones (R6 review + promote-to-case).
+    assert_write_routes(app)
     return app
 
 

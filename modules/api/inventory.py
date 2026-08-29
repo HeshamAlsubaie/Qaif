@@ -1,9 +1,9 @@
-"""Route inventory — the machine-checkable proof that the API has EXACTLY ONE write route.
+"""Route inventory — the machine-checkable proof that the API has EXACTLY the intended write routes.
 
-The whole platform value rests on the API being read-only except the single R6 review endpoint.
-This module walks the mounted routes and classifies each by whether it **mutates QAIF state** — a
-write to a case, custody, or the database — NOT by HTTP verb. That distinction matters: a POST is
-not automatically a write. The IOC-lookup endpoint (``POST /lookup``) only queries external
+The whole platform value rests on the API being read-only except a SMALL, KNOWN, audited set of
+writes. This module walks the mounted routes and classifies each by whether it **mutates QAIF
+state** — a write to a case, custody, or the database — NOT by HTTP verb. That distinction matters:
+a POST is not automatically a write. The IOC-lookup endpoint (``POST /lookup``) only queries
 third-party intelligence sources and writes NOTHING to QAIF, so despite its verb it is a read/query
 route, not a state change.
 
@@ -13,9 +13,14 @@ itself a read-only query (via :data:`READ_ONLY_QUERY_EXTRA` in its ``openapi_ext
 added without thought counts as a write and trips the guard; only a conscious, auditable opt-out
 reclassifies it. GET/HEAD/OPTIONS are always reads.
 
-:func:`assert_single_write_route` runs at app-construction time so a future edit that adds a second
-genuine write route fails loudly at startup, not silently in production; the tests assert the same
-invariant against the built app.
+There are exactly TWO intentional, audited write routes (:data:`INTENTIONAL_WRITE_PATHS`):
+
+* ``POST /cases/{case_id}/suggestions/{suggestion_id}/review`` — the R6 human review decision;
+* ``POST /cases/promote`` — promote-to-case: create/augment a case + custody-sealed intel snapshot.
+
+Both are deliberate and audited (R10). :func:`assert_write_routes` runs at construction time, so a
+future edit that adds a THIRD, unplanned write route (or drops one of the two) fails loudly at
+startup, not silently in production; the tests assert the same invariant against the built app.
 """
 
 from __future__ import annotations
@@ -42,6 +47,12 @@ READ_ONLY_QUERY_EXTRA = "x-qaif-read-only-query"
 # The framework's own auto-mounted GET routes (docs/schema). They are reads; excluded so the
 # inventory reflects the API's OWN surface.
 _FRAMEWORK_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
+
+# THE intentional, audited write routes — the complete allowlist. Every other state-changing route
+# is unplanned and must trip :func:`assert_write_routes`. Both writes record an R10 audit row.
+REVIEW_WRITE_PATH = "/cases/{case_id}/suggestions/{suggestion_id}/review"
+PROMOTE_WRITE_PATH = "/cases/promote"
+INTENTIONAL_WRITE_PATHS = frozenset({REVIEW_WRITE_PATH, PROMOTE_WRITE_PATH})
 
 
 @dataclass(frozen=True)
@@ -114,20 +125,24 @@ def route_inventory(app: Starlette) -> tuple[RouteInfo, ...]:
 
 
 def state_changing_routes(app: Starlette) -> tuple[RouteInfo, ...]:
-    """Return only the routes that can change state (should be exactly one: the review endpoint)."""
+    """Return only the state-changing routes (should be exactly the two intentional writes)."""
     return tuple(r for r in route_inventory(app) if r.state_changing)
 
 
-def assert_single_write_route(app: Starlette) -> RouteInfo:
-    """Assert exactly one state-changing route exists and return it; raise otherwise.
+def assert_write_routes(app: Starlette) -> tuple[RouteInfo, ...]:
+    """Assert the state-changing routes are EXACTLY the intentional writes; raise otherwise.
 
-    Runs at construction so the read-only-except-one-write contract is enforced before the app ever
-    serves a request.
+    The mutating routes must be precisely :data:`INTENTIONAL_WRITE_PATHS` — the R6 review AND
+    promote-to-case, both deliberate and audited. A THIRD, unplanned write route (or a missing one)
+    raises. Runs at construction so the read-only-except-known-writes contract is enforced before
+    the app ever serves a request.
     """
     writes = state_changing_routes(app)
-    if len(writes) != 1:
+    paths = frozenset(r.path for r in writes)
+    if paths != INTENTIONAL_WRITE_PATHS or len(writes) != len(INTENTIONAL_WRITE_PATHS):
         raise AssertionError(
-            "the API must expose EXACTLY ONE state-changing route (the R6 suggestion review); "
-            f"found {len(writes)}: {[(r.path, r.methods) for r in writes]}"
+            "the API must expose EXACTLY the intentional, audited write routes "
+            f"{sorted(INTENTIONAL_WRITE_PATHS)} (the R6 suggestion review AND promote-to-case); "
+            f"found {len(writes)}: {sorted((r.path, r.methods) for r in writes)}"
         )
-    return writes[0]
+    return writes

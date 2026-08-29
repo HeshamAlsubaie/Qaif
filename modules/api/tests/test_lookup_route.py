@@ -13,11 +13,12 @@ from starlette.testclient import TestClient
 
 from modules.api import (
     ApiConfig,
-    assert_single_write_route,
+    assert_write_routes,
     create_app,
     route_inventory,
     state_changing_routes,
 )
+from modules.api.inventory import INTENTIONAL_WRITE_PATHS
 from modules.lookup.detect import IndicatorType
 from modules.lookup.result import (
     EXTERNAL_CLAIM_TIER,
@@ -195,22 +196,20 @@ def test_cve_flows_through_lookup_as_external_claims_and_keeps_single_write_rout
         assert r["confirmed"] is False
     assert dispatcher.calls == [("CVE-2021-44228", None)]
 
-    # THE guard still holds with a CVE flowing through /lookup: one write route (the review).
-    write = assert_single_write_route(client.app)
-    assert write.path == _REVIEW_PATH
+    # THE guard still holds with a CVE flowing through /lookup: exactly the two intentional writes.
+    writes = assert_write_routes(client.app)
+    assert {r.path for r in writes} == INTENTIONAL_WRITE_PATHS
 
 
 def test_lookup_does_not_add_a_write_route() -> None:
-    """THE guard: with /lookup mounted, EXACTLY ONE state-changing route remains (the R6 review)."""
+    """THE guard: /lookup is read-only-query; the writes stay EXACTLY {review, promote}."""
     app = create_app(config=ApiConfig())
 
-    # The construction-time guard itself still passes and returns the review write.
-    write = assert_single_write_route(app)
-    assert write.path == _REVIEW_PATH
+    # The construction-time guard passes and returns the two intentional writes.
+    writes = assert_write_routes(app)
+    assert {r.path for r in writes} == INTENTIONAL_WRITE_PATHS == {_REVIEW_PATH, "/cases/promote"}
 
-    writes = state_changing_routes(app)
-    assert len(writes) == 1
-    assert writes[0].path == _REVIEW_PATH
+    assert {r.path for r in state_changing_routes(app)} == INTENTIONAL_WRITE_PATHS
 
     # /lookup is present, is a POST, but is classified read-only-query — not a write.
     inventory = {r.path: r for r in route_inventory(app)}
