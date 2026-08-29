@@ -21,6 +21,7 @@ from modules.lookup.dispatcher import IocLookupDispatcher
 from .config import ApiConfig
 from .correlations import CorrelationSource, NullCorrelationSource
 from .errors import (
+    ActorRequiredError,
     ApproverRequiredError,
     CaseNotFoundError,
     ForbiddenRoleError,
@@ -63,6 +64,7 @@ def _install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ApproverRequiredError, unprocessable)
     app.add_exception_handler(PromoterRequiredError, unprocessable)
     app.add_exception_handler(OpenerRequiredError, unprocessable)
+    app.add_exception_handler(ActorRequiredError, unprocessable)
     app.add_exception_handler(ForbiddenRoleError, forbidden)
     app.add_exception_handler(PromoteError, bad_request)
     app.add_exception_handler(ReadOnlyViolationError, internal)

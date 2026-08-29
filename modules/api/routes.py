@@ -24,6 +24,7 @@ from .config import ApiConfig
 from .correlations import CorrelationSource
 from .db import read_session_dependency, write_session_dependency
 from .errors import (
+    ActorRequiredError,
     ApproverRequiredError,
     ForbiddenRoleError,
     OpenerRequiredError,
@@ -31,6 +32,9 @@ from .errors import (
 )
 from .inventory import READ_ONLY_QUERY_EXTRA
 from .schemas import (
+    AddToCaseCustodyEntry,
+    AddToCaseRequest,
+    AddToCaseResponse,
     CaseSummaryResponse,
     CorrelationsResponse,
     CryptoTraceResponse,
@@ -161,6 +165,24 @@ def _resolve_opener(request_opener: str | None, header_actor: str | None, config
     return opener
 
 
+def _resolve_actor(request_actor: str | None, header_actor: str | None, config: ApiConfig) -> str:
+    """The R10 collector identity: the investigator who ADDS a finding to a case (``POST
+    /cases/{case_id}/evidence``).
+
+    Resolved identically to the promoter (:func:`_resolve_investigator_identity`) — the collector is
+    the investigator, their own identity — with its OWN error: collecting evidence into a case
+    cannot be anonymous, so an unresolvable actor is a clean, add-to-case-specific 422.
+    """
+    actor = _resolve_investigator_identity(request_actor, header_actor, config)
+    if not actor:
+        raise ActorRequiredError(
+            "collecting evidence into a case cannot be anonymous — it must be attributable to an "
+            "investigator (R10) — supply an actor (the 'actor' field or 'x-qaif-actor' header), or "
+            "configure API_PROMOTER_IDENTITY"
+        )
+    return actor
+
+
 # The two access roles. Viewer is read-only (all reads, no writes); Investigator additionally holds
 # the two write routes (R6 review, promote). Values are the canonical spellings recorded in audit.
 VIEWER = "Viewer"
@@ -240,6 +262,63 @@ def get_evidence(
 ) -> EvidenceResponse:
     """Evidence manifest: SHA-256 (R2) + ordered, verified custody chain (R3)."""
     return serialize.evidence(service.read_case_data(session, case_id))
+
+
+@router.post("/cases/{case_id}/evidence", response_model=AddToCaseResponse, tags=["case"])
+def add_to_case(
+    case_id: int,
+    body: AddToCaseRequest,
+    session: Session = Depends(write_session_dependency),
+    config: ApiConfig = Depends(get_config),
+    x_qaif_actor: str | None = Header(default=None),
+    x_qaif_role: str | None = Header(default=None),
+) -> AddToCaseResponse:
+    """THE FOURTH WRITE: add ONE finding to an EXISTING opened case (R10). "Looking != collecting;
+    adding = collecting" — inside a case, the investigator deliberately seals a SINGLE
+    external-source result as intel-snapshot evidence under the case's chain of custody.
+
+    Same-path sibling of the GET manifest above: GET lists a case's evidence, POST adds to it. A
+    GENUINE write (write-scoped session, no read-only marker) whose INTERNALS REUSE promote's proven
+    sealing (:func:`service.add_finding_to_case` → the shared ``_seal_snapshot_into_case``): a
+    probabilistic entity + intel-snapshot Evidence + ONE ACQUIRED custody entry + a probabilistic
+    finding, all in ONE transaction (atomic — any failure rolls everything back), idempotent by
+    (case, sha256). GRANULARITY: one finding per call = one ACQUIRED custody event, no batch.
+
+    DISTINCT from promote (out-of-case → creates/seeds a case): this collects INTO a case already
+    opened, so the case MUST exist (404 if not). Investigator-only: a Viewer is refused with a 403
+    BEFORE any write (see :func:`require_investigator`) — nothing is written. The actor is the
+    INVESTIGATOR collecting it — their OWN identity (:func:`_resolve_actor`), never anonymous; it is
+    the ACQUIRED custody actor, while the audit records that identity ANNOTATED with the role.
+    """
+    role = _resolve_role(x_qaif_role, config)
+    require_investigator(role)
+    actor = _resolve_actor(body.actor, x_qaif_actor, config)
+    outcome = service.add_finding_to_case(
+        session,
+        case_id=case_id,
+        indicator=body.indicator,
+        detected_type=body.detected_type,
+        lookup_result=body.lookup_result.model_dump(mode="json"),
+        lookup_performed_at=body.lookup_performed_at,
+        actor=actor,
+        role=role,
+        now=datetime.now(UTC),
+    )
+    return AddToCaseResponse(
+        case_id=outcome.case_id,
+        evidence_id=outcome.evidence_id,
+        entity_id=outcome.entity_id,
+        sha256=outcome.sha256,
+        finding_ids=list(outcome.finding_ids),
+        custody_entry=AddToCaseCustodyEntry(
+            custody_entry_id=outcome.custody_entry_id,
+            action=outcome.custody_action,
+            actor=outcome.custody_actor,
+            recorded_at=outcome.custody_recorded_at,
+            prev_hash=outcome.custody_prev_hash,
+            entry_hash=outcome.custody_entry_hash,
+        ),
+    )
 
 
 @router.get("/cases/{case_id}/findings", response_model=FindingsResponse, tags=["case"])

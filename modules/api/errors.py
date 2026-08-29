@@ -44,6 +44,14 @@ class OpenerRequiredError(ApiError):
     identity fallback."""
 
 
+class ActorRequiredError(ApiError):
+    """An add-to-case request could not be attributed to an investigator (→ 422, R10).
+
+    Collecting evidence into a case cannot be anonymous — the ACQUIRED custody event must name who
+    collected it. Mirrors :class:`PromoterRequiredError`/:class:`OpenerRequiredError` (same
+    investigator-identity resolution) but for ``POST /cases/{case_id}/evidence``."""
+
+
 class PromoteError(ApiError):
     """A promotion request is well-formed but cannot be honoured (→ 400).
 

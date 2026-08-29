@@ -1,8 +1,9 @@
-"""The whole-API contract: EXACTLY the three intentional, audited write routes.
+"""The whole-API contract: EXACTLY the four intentional, audited write routes.
 
-The write set grew 2→3 CONSCIOUSLY in Part 3b: open-case (``POST /cases``) is the case-genesis write
-— an empty, attributed container where investigation-under-custody begins — a DIFFERENT forensic act
-from promote. A hypothetical FOURTH write route still trips the guard.
+The write set grew 2→3 (Part 3b: open-case, ``POST /cases``) then 3→4 (Part 3c: add-to-case,
+``POST /cases/{case_id}/evidence``) — each a CONSCIOUS, documented step. Add-to-case is the in-case
+evidence-collection write ("adding = collecting"), distinct from promote (out-of-case). A
+hypothetical FIFTH write route still trips the guard.
 """
 
 from __future__ import annotations
@@ -21,18 +22,23 @@ from modules.api.inventory import INTENTIONAL_WRITE_PATHS
 _REVIEW = "/cases/{case_id}/suggestions/{suggestion_id}/review"
 _PROMOTE = "/cases/promote"
 _OPEN_CASE = "/cases"
+_ADD_TO_CASE = "/cases/{case_id}/evidence"
 
 
 def _app():
     return create_app(config=ApiConfig())
 
 
-def test_exactly_the_three_state_changing_routes() -> None:
+def test_exactly_the_four_state_changing_routes() -> None:
     app = _app()
     writes = state_changing_routes(app)
-    assert {r.path for r in writes} == {_REVIEW, _PROMOTE, _OPEN_CASE} == INTENTIONAL_WRITE_PATHS
+    assert (
+        {r.path for r in writes}
+        == {_REVIEW, _PROMOTE, _OPEN_CASE, _ADD_TO_CASE}
+        == INTENTIONAL_WRITE_PATHS
+    )
     assert all(r.methods == ("POST",) for r in writes)
-    assert len(writes) == 3
+    assert len(writes) == 4
 
 
 def test_every_other_route_is_a_read() -> None:
@@ -72,9 +78,9 @@ def test_assert_write_routes_returns_both_intentional_writes() -> None:
     assert all(w.state_changing is True for w in writes)
 
 
-def test_assert_fails_when_a_FOURTH_unplanned_write_route_is_added() -> None:
-    """The guard still protects after the conscious 2→3: a FOURTH, unallowlisted write route (beyond
-    review + promote + open-case) fails loudly."""
+def test_assert_fails_when_a_FIFTH_unplanned_write_route_is_added() -> None:
+    """The guard still protects after the conscious 3→4: a FIFTH, unallowlisted write route (beyond
+    review + promote + open-case + add-to-case) fails loudly."""
     app = _app()
 
     @app.post("/cases/{case_id}/tamper")

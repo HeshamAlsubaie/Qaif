@@ -619,6 +619,61 @@ class PromoteResponse(_Model):
     custody_started: Literal[True] = True
 
 
+# -- add to case (the FOURTH audited write; POST /cases/{case_id}/evidence) --
+
+
+class AddToCaseRequest(_Model):
+    """Add ONE finding to an existing opened case — "adding = collecting". Inside a case, the
+    investigator deliberately seals a SINGLE external-source result as intel-snapshot evidence under
+    the case's custody. One finding per call = one ACQUIRED custody event (no batch).
+
+    ``lookup_result`` is ONE source's result object (as from ``POST /lookup``). ``case_id`` comes
+    from the PATH (the case must already exist). ``actor`` is the investigator collecting it (their
+    own identity, R10); it may instead arrive via the ``x-qaif-actor`` header or fall back to the
+    configured identity — resolved like the promoter. A collection cannot be anonymous."""
+
+    indicator: str = Field(min_length=1, max_length=512)
+    detected_type: str | None = None
+    lookup_result: LookupSourceResult
+    lookup_performed_at: datetime
+    actor: str | None = Field(
+        default=None,
+        description=(
+            "The investigator collecting this finding (R10). Stand-in for the authenticated "
+            "principal until IAM/auth is wired; may also be supplied via the 'x-qaif-actor' "
+            "header, or fall back to the server's configured identity."
+        ),
+    )
+
+
+class AddToCaseCustodyEntry(_Model):
+    """The ACQUIRED custody entry sealing this add — the ONE custody event that "collecting" writes.
+    Returned with its hash so the caller can confirm the finding is under the case's chain (R3)."""
+
+    custody_entry_id: int
+    action: str
+    actor: str
+    recorded_at: datetime
+    prev_hash: str
+    entry_hash: str
+
+
+class AddToCaseResponse(_Model):
+    """The result of adding ONE finding to a case: the sealed intel-snapshot evidence + its ACQUIRED
+    custody event, the probabilistic entity, and the probabilistic finding(s) created/reused.
+
+    Everything sealed is PROBABILISTIC intel-snapshot (a claim record, R4) — never confirmed by the
+    act of collecting. ``sha256`` is the seal over the single-result snapshot (R2); idempotent by
+    (case, sha256), so re-adding the identical finding returns the same evidence and custody."""
+
+    case_id: int
+    evidence_id: int
+    entity_id: int
+    sha256: str
+    finding_ids: list[int]
+    custody_entry: AddToCaseCustodyEntry
+
+
 # -- open a case (the THIRD audited write; POST /cases) ----------------------
 
 # A non-empty, whitespace-stripped string: "   " is rejected as empty (→ 422), so a blank title or

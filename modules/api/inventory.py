@@ -13,18 +13,22 @@ itself a read-only query (via :data:`READ_ONLY_QUERY_EXTRA` in its ``openapi_ext
 added without thought counts as a write and trips the guard; only a conscious, auditable opt-out
 reclassifies it. GET/HEAD/OPTIONS are always reads.
 
-There are exactly THREE intentional, audited write routes (:data:`INTENTIONAL_WRITE_PATHS`):
+There are exactly FOUR intentional, audited write routes (:data:`INTENTIONAL_WRITE_PATHS`):
 
 * ``POST /cases/{case_id}/suggestions/{suggestion_id}/review`` — the R6 human review decision;
 * ``POST /cases/promote`` — promote-to-case: create/augment a case + custody-sealed intel snapshot;
 * ``POST /cases`` — open-case: create an EMPTY, attributed case container with its genesis custody
   event (who/when/why). This is the case-GENESIS write — the deliberate boundary where
-  investigation-under-custody begins; a DIFFERENT forensic act from promote (which seals evidence).
+  investigation-under-custody begins; a DIFFERENT forensic act from promote (which seals evidence);
+* ``POST /cases/{case_id}/evidence`` — add-to-case: inside an EXISTING case, seal ONE finding as
+  intel-snapshot evidence under the case's chain (one ACQUIRED custody event per add). This is the
+  in-case evidence-COLLECTION write ("adding = collecting"), distinct from promote (out-of-case →
+  new/seeded case). It shares the SAME path as the GET evidence manifest — GET lists, POST adds.
 
-All three are deliberate and audited (R10). The count grew 2→3 CONSCIOUSLY when open-case was added;
-a FOURTH, unplanned write route (or a missing one) still fails loudly. :func:`assert_write_routes`
-runs at construction time, so such a regression surfaces at startup, not silently in production; the
-tests assert the same invariant against the built app.
+All four are deliberate and audited (R10). The count grew 2→3 (open-case) then 3→4 (add-to-case)
+CONSCIOUSLY; a FIFTH, unplanned write route (or a missing one) still fails loudly.
+:func:`assert_write_routes` runs at construction time, so such a regression surfaces at startup, not
+silently in production; the tests assert the same invariant against the built app.
 """
 
 from __future__ import annotations
@@ -57,7 +61,11 @@ _FRAMEWORK_PATHS = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect",
 REVIEW_WRITE_PATH = "/cases/{case_id}/suggestions/{suggestion_id}/review"
 PROMOTE_WRITE_PATH = "/cases/promote"
 OPEN_CASE_WRITE_PATH = "/cases"  # case-genesis: create an empty, attributed case container
-INTENTIONAL_WRITE_PATHS = frozenset({REVIEW_WRITE_PATH, PROMOTE_WRITE_PATH, OPEN_CASE_WRITE_PATH})
+# in-case evidence collection (POST); the GET on the same path reads the manifest
+ADD_TO_CASE_WRITE_PATH = "/cases/{case_id}/evidence"
+INTENTIONAL_WRITE_PATHS = frozenset(
+    {REVIEW_WRITE_PATH, PROMOTE_WRITE_PATH, OPEN_CASE_WRITE_PATH, ADD_TO_CASE_WRITE_PATH}
+)
 
 
 @dataclass(frozen=True)
@@ -130,7 +138,7 @@ def route_inventory(app: Starlette) -> tuple[RouteInfo, ...]:
 
 
 def state_changing_routes(app: Starlette) -> tuple[RouteInfo, ...]:
-    """Return only the state-changing routes (should be exactly the two intentional writes)."""
+    """Return only the state-changing routes (should be exactly the intentional writes)."""
     return tuple(r for r in route_inventory(app) if r.state_changing)
 
 
@@ -138,16 +146,17 @@ def assert_write_routes(app: Starlette) -> tuple[RouteInfo, ...]:
     """Assert the state-changing routes are EXACTLY the intentional writes; raise otherwise.
 
     The mutating routes must be precisely :data:`INTENTIONAL_WRITE_PATHS` — the R6 review,
-    promote-to-case, AND open-case, all deliberate and audited. A FOURTH, unplanned write route (or
-    a missing one) raises. Runs at construction so the read-only-except-known-writes contract is
-    enforced before the app ever serves a request.
+    promote-to-case, open-case, AND add-to-case, all deliberate and audited. A FIFTH, unplanned
+    write route (or a missing one) raises. Runs at construction so the read-only-except-known-writes
+    contract is enforced before the app ever serves a request.
     """
     writes = state_changing_routes(app)
     paths = frozenset(r.path for r in writes)
     if paths != INTENTIONAL_WRITE_PATHS or len(writes) != len(INTENTIONAL_WRITE_PATHS):
         raise AssertionError(
             "the API must expose EXACTLY the intentional, audited write routes "
-            f"{sorted(INTENTIONAL_WRITE_PATHS)} (the R6 suggestion review, promote-to-case, AND "
-            f"open-case); found {len(writes)}: {sorted((r.path, r.methods) for r in writes)}"
+            f"{sorted(INTENTIONAL_WRITE_PATHS)} (the R6 suggestion review, promote-to-case, "
+            f"open-case, AND add-to-case); found {len(writes)}: "
+            f"{sorted((r.path, r.methods) for r in writes)}"
         )
     return writes

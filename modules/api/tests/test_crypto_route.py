@@ -354,7 +354,7 @@ def test_main_graph_excludes_trace_but_crypto_endpoint_still_returns_it() -> Non
 
 
 def test_adding_crypto_route_does_not_add_a_write_route() -> None:
-    """The crypto GET is not a write: the API keeps EXACTLY its three intentional writes."""
+    """The crypto GET is not a write: the API keeps EXACTLY its four intentional writes."""
     case, rows = _crypto_case()
     client, _, _ = make_client(case=case, rows=rows)
     app = client.app
@@ -364,6 +364,7 @@ def test_adding_crypto_route_does_not_add_a_write_route() -> None:
         "/cases/{case_id}/suggestions/{suggestion_id}/review",
         "/cases/promote",
         "/cases",
+        "/cases/{case_id}/evidence",
     }
 
     crypto_routes = [r for r in route_inventory(app) if r.path == "/cases/{case_id}/crypto"]

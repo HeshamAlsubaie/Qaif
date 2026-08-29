@@ -31,7 +31,7 @@ from core.db.models import (
     Relationship,
 )
 from core.evidence.custody import append_custody_entry
-from core.evidence.models import CustodyAction
+from core.evidence.models import ChainOfCustody, CustodyAction
 from modules.correlation.timeline import (
     CorrelationTimelineModule,
     PostgresTimelineSource,
@@ -526,6 +526,203 @@ def _canonical_snapshot(lookup_results: list[dict[str, Any]]) -> bytes:
     ).encode("utf-8")
 
 
+@dataclass(frozen=True)
+class _SealOutcome:
+    """The result of sealing a snapshot into a case (shared by promote and add-to-case).
+
+    Carries what BOTH callers need to build their response/audit: the probabilistic entity, the
+    intel-snapshot evidence + its SHA-256, the count/ids of the findings, and the ACQUIRED custody
+    entry (id + hashes) so a caller can echo the genesis-of-collection event."""
+
+    entity_id: int
+    evidence_id: int
+    sha256: str
+    detected_type: str | None
+    sources: tuple[str, ...]
+    finding_count: int
+    finding_ids: tuple[int, ...]
+    custody_entry_id: int
+    custody_action: str
+    custody_actor: str
+    custody_recorded_at: datetime
+    custody_prev_hash: str
+    custody_entry_hash: str
+
+
+def _seal_snapshot_into_case(
+    session: Session,
+    *,
+    case_id: int,
+    indicator: str,
+    detected_type: str | None,
+    lookup_results: list[dict[str, Any]],
+    lookup_performed_at: datetime,
+    actor: str,
+    now: datetime,
+) -> _SealOutcome:
+    """Seal ``lookup_results`` into an ALREADY-EXISTING case as ONE intel-snapshot — the shared,
+    already-verified sealing machinery that BOTH promote-to-case and add-to-case reuse (never
+    duplicated). The caller resolves/creates the case and owns the transaction (this does NOT
+    commit) and writes its OWN R10 audit (so promote and add-to-case stay distinct forensic acts).
+
+    All in the caller's transaction: (1) the indicator as a PROBABILISTIC Entity — a lead, not
+    confirmed (R4) — get-or-created by (case, normalized_value) so a re-seal is idempotent; (2) an
+    ``intel-snapshot`` Evidence whose SHA-256 seals the canonical source-result snapshot (R2),
+    honestly typed as a claim record (not a seized artifact), idempotent by (case, sha256), with ONE
+    ACQUIRED custody entry (R3, via :func:`append_custody_entry` — never a direct ChainOfCustody
+    write); (3) a PROBABILISTIC finding per meaningful (``ok``) source hit, each CITING the snapshot
+    (R4 — external claims, never confirmed). Raises :class:`PromoteError` (→ 400) if the indicator
+    has no canonical entity type.
+    """
+    normalized, redetected = _normalize_indicator(indicator)
+    effective_type = detected_type or redetected
+    entity_type = _ENTITY_TYPE_FOR_DETECTED.get(effective_type or "")
+    if entity_type is None:
+        raise PromoteError(
+            f"cannot seal an indicator of type {effective_type!r}: it has no canonical entity "
+            "type (supported: file-hash / ip / domain / url / wallet / transaction indicators)"
+        )
+    performed_at = (
+        lookup_performed_at
+        if lookup_performed_at.tzinfo is not None
+        else lookup_performed_at.replace(tzinfo=UTC)
+    )
+
+    content = _canonical_snapshot(lookup_results)
+    sha256 = hashlib.sha256(content).hexdigest()
+    sources = tuple(sorted({str(r.get("source")) for r in lookup_results if r.get("source")}))
+
+    # 1. INDICATOR ENTITY — a probabilistic LEAD (R4). Idempotent by (case, normalized_value).
+    entity = session.scalar(
+        select(Entity).where(Entity.case_id == case_id, Entity.normalized_value == normalized)
+    )
+    if entity is None:
+        entity = Entity(
+            case_id=case_id,
+            entity_type=entity_type,
+            value=indicator.strip(),
+            normalized_value=normalized,
+            first_seen=now,
+            first_seen_original_tz=_TZ_UTC,
+            last_seen=now,
+            last_seen_original_tz=_TZ_UTC,
+            source_module=_PROMOTE_MODULE,
+            attributes={"promoted_from_lookup": True, "detected_type": effective_type},
+            confidence=_PROMOTED_LEAD_CONFIDENCE,  # non-null ⇒ probabilistic (R4)
+        )
+        session.add(entity)
+        session.flush()
+
+    # 2. INTEL-SNAPSHOT EVIDENCE — sealed by SHA-256 (R2), custody STARTS with ACQUIRED (R3).
+    # Idempotent by (case, sha256): a re-seal finds the same snapshot and never re-seals custody.
+    evidence = session.scalar(
+        select(Evidence).where(Evidence.case_id == case_id, Evidence.sha256 == sha256)
+    )
+    if evidence is None:
+        evidence = Evidence(
+            case_id=case_id,
+            original_filename=f"ioc-lookup-{sha256[:12]}.intel.json",
+            evidence_type=_INTEL_SNAPSHOT_TYPE,  # a claim record, NOT a seized artifact — honest
+            sha256=sha256,
+            size_bytes=len(content),
+            storage_uri=f"intel-snapshot://{sha256}",
+            storage_version_id=f"ver-{sha256[:8]}",
+            acquired_at=now,
+            acquired_at_original_tz=_TZ_UTC,
+            acquired_by=actor,
+            source_description=(
+                f"QAIF IOC lookup snapshot for {indicator} — external source claims "
+                f"({', '.join(sources) or 'none'}) retrieved {performed_at.isoformat()}"
+            ),
+        )
+        session.add(evidence)
+        session.flush()
+        # ONE clean ACQUIRED origin — QAIF captured claims, it did not analyze (no ANALYZED here).
+        custody = append_custody_entry(
+            session,
+            evidence_id=evidence.id,
+            case_id=case_id,
+            action=CustodyAction.ACQUIRED,
+            actor=actor,
+            recorded_at=now,
+        )
+    else:
+        # Idempotent re-seal: reuse the existing snapshot's ACQUIRED origin (never a second custody
+        # event for the same sealed bytes — this keeps "adding" to one custody event per snapshot).
+        existing_origin = session.scalar(
+            select(ChainOfCustody)
+            .where(
+                ChainOfCustody.evidence_id == evidence.id,
+                ChainOfCustody.action == CustodyAction.ACQUIRED.value,
+            )
+            .order_by(ChainOfCustody.id.asc())
+            .limit(1)
+        )
+        if existing_origin is None:  # defensive: an intel-snapshot must never lack its origin (R3)
+            existing_origin = append_custody_entry(
+                session,
+                evidence_id=evidence.id,
+                case_id=case_id,
+                action=CustodyAction.ACQUIRED,
+                actor=actor,
+                recorded_at=now,
+            )
+        custody = existing_origin
+
+    # 3. FINDINGS — a PROBABILISTIC finding per meaningful hit, each CITING the snapshot (R4).
+    finding_count = 0
+    finding_ids: list[int] = []
+    for result in lookup_results:
+        if result.get("status") != STATUS_OK:
+            continue  # only sources that actually HAD data become a lead finding
+        source = str(result.get("source") or "source")
+        family = str(result.get("family") or "external")
+        title = f"[IOC lookup] {source} reports data on {indicator}"
+        finding_count += 1
+        finding = session.scalar(
+            select(ProbabilisticFinding).where(
+                ProbabilisticFinding.case_id == case_id, ProbabilisticFinding.title == title
+            )
+        )
+        if finding is None:
+            finding = ProbabilisticFinding(
+                case_id=case_id,
+                evidence_id=evidence.id,
+                module_id=_PROMOTE_MODULE,
+                severity="medium",
+                title=title,
+                description=(
+                    f"{source} ({family}) returned a result for {indicator} in an IOC lookup "
+                    f"retrieved {performed_at.isoformat()}. External-source claim reported "
+                    f"verbatim — a lead, not confirmed QAIF evidence."
+                ),
+                observed_at=performed_at,
+                observed_at_original_tz=zone_provenance(performed_at),
+                confidence=_PROMOTED_LEAD_CONFIDENCE,
+                method_description=f"IOC lookup fan-out to external source {source}",
+                limitations="external-source claim; not confirmed by QAIF; a lead pending analysis",
+            )
+            session.add(finding)
+            session.flush()
+        finding_ids.append(finding.id)
+
+    return _SealOutcome(
+        entity_id=entity.id,
+        evidence_id=evidence.id,
+        sha256=sha256,
+        detected_type=effective_type,
+        sources=sources,
+        finding_count=finding_count,
+        finding_ids=tuple(finding_ids),
+        custody_entry_id=custody.id,
+        custody_action=custody.action,
+        custody_actor=custody.actor,
+        custody_recorded_at=custody.recorded_at,
+        custody_prev_hash=custody.prev_hash,
+        custody_entry_hash=custody.entry_hash,
+    )
+
+
 def promote_ioc(
     session: Session,
     *,
@@ -544,33 +741,20 @@ def promote_ioc(
     committed only if EVERY step succeeds; ANY failure rolls the whole thing back (no half-created
     case, orphan evidence, or partial custody). Custody BEGINS here — casual lookups carry none.
 
-    Ingests, all in this transaction: (1) the case (new, or an existing one that must exist → 404);
-    (2) the indicator as a PROBABILISTIC entity — a lead, not confirmed (R4) — get-or-created by
-    (case, normalized_value) so re-promote is idempotent; (3) an ``intel-snapshot`` Evidence whose
-    SHA-256 seals the canonical source-result snapshot (R2), honestly typed as a claim record (not a
-    seized artifact), idempotent by (case, sha256), with ONE ACQUIRED custody origin (R3, via
-    :func:`append_custody_entry` — never a direct ChainOfCustody write); (4) a PROBABILISTIC finding
-    per meaningful (``ok``) source hit, each CITING that snapshot (R4 — external claims, never
-    confirmed by promotion); (5) an R10 audit row with full provenance. Commits last.
+    (1) Resolves the case (new, or an existing one that must exist → 404); (2) seals the WHOLE
+    lookup-result snapshot into it via the shared :func:`_seal_snapshot_into_case` (probabilistic
+    entity + intel-snapshot evidence + ONE ACQUIRED custody + a finding per ``ok`` source, all R4);
+    (3) writes an R10 audit row with full promote provenance. Commits last. The sealing machinery is
+    SHARED with add-to-case; only case-resolution and the audit action/details are promote's own.
     """
-    normalized, redetected = _normalize_indicator(indicator)
-    effective_type = detected_type or redetected
-    entity_type = _ENTITY_TYPE_FOR_DETECTED.get(effective_type or "")
-    if entity_type is None:
-        raise PromoteError(
-            f"cannot promote an indicator of type {effective_type!r}: it has no canonical entity "
-            "type (promotion supports file-hash / ip / domain / url / wallet / transaction "
-            "indicators)"
-        )
     performed_at = (
         lookup_performed_at
         if lookup_performed_at.tzinfo is not None
         else lookup_performed_at.replace(tzinfo=UTC)
     )
-
-    content = _canonical_snapshot(lookup_results)
-    sha256 = hashlib.sha256(content).hexdigest()
-    sources = sorted({str(r.get("source")) for r in lookup_results if r.get("source")})
+    # Precompute the snapshot seal for the NEW-case human key (unique, R2). The shared sealer
+    # recomputes the same deterministic hash when it seals — identical bytes, identical digest.
+    sha256 = hashlib.sha256(_canonical_snapshot(lookup_results)).hexdigest()
 
     # 1. CASE — load the existing one (404 if absent) or open a new one.
     if mode == "existing":
@@ -594,98 +778,19 @@ def promote_ioc(
         created = True
     case_id = case.id
 
-    # 2. INDICATOR ENTITY — a probabilistic LEAD (R4). Idempotent by (case, normalized_value).
-    entity = session.scalar(
-        select(Entity).where(Entity.case_id == case_id, Entity.normalized_value == normalized)
+    # 2. SEAL — the shared machinery (entity + intel-snapshot + ACQUIRED custody + findings).
+    seal = _seal_snapshot_into_case(
+        session,
+        case_id=case_id,
+        indicator=indicator,
+        detected_type=detected_type,
+        lookup_results=lookup_results,
+        lookup_performed_at=lookup_performed_at,
+        actor=promoter,
+        now=now,
     )
-    if entity is None:
-        entity = Entity(
-            case_id=case_id,
-            entity_type=entity_type,
-            value=indicator.strip(),
-            normalized_value=normalized,
-            first_seen=now,
-            first_seen_original_tz=_TZ_UTC,
-            last_seen=now,
-            last_seen_original_tz=_TZ_UTC,
-            source_module=_PROMOTE_MODULE,
-            attributes={"promoted_from_lookup": True, "detected_type": effective_type},
-            confidence=_PROMOTED_LEAD_CONFIDENCE,  # non-null ⇒ probabilistic (R4)
-        )
-        session.add(entity)
-        session.flush()
 
-    # 3. INTEL-SNAPSHOT EVIDENCE — sealed by SHA-256 (R2), custody STARTS with ACQUIRED (R3).
-    # Idempotent by (case, sha256): a re-promote finds the same snapshot and never re-seals custody.
-    evidence = session.scalar(
-        select(Evidence).where(Evidence.case_id == case_id, Evidence.sha256 == sha256)
-    )
-    if evidence is None:
-        evidence = Evidence(
-            case_id=case_id,
-            original_filename=f"ioc-lookup-{sha256[:12]}.intel.json",
-            evidence_type=_INTEL_SNAPSHOT_TYPE,  # a claim record, NOT a seized artifact — honest
-            sha256=sha256,
-            size_bytes=len(content),
-            storage_uri=f"intel-snapshot://{sha256}",
-            storage_version_id=f"ver-{sha256[:8]}",
-            acquired_at=now,
-            acquired_at_original_tz=_TZ_UTC,
-            acquired_by=promoter,
-            source_description=(
-                f"QAIF IOC lookup snapshot for {indicator} — external source claims "
-                f"({', '.join(sources) or 'none'}) retrieved {performed_at.isoformat()}"
-            ),
-        )
-        session.add(evidence)
-        session.flush()
-        # ONE clean ACQUIRED origin — QAIF captured claims, it did not analyze (no ANALYZED here).
-        append_custody_entry(
-            session,
-            evidence_id=evidence.id,
-            case_id=case_id,
-            action=CustodyAction.ACQUIRED,
-            actor=promoter,
-            recorded_at=now,
-        )
-
-    # 4. FINDINGS — a PROBABILISTIC finding per meaningful hit, each CITING the snapshot (R4).
-    finding_count = 0
-    for result in lookup_results:
-        if result.get("status") != STATUS_OK:
-            continue  # only sources that actually HAD data become a lead finding
-        source = str(result.get("source") or "source")
-        family = str(result.get("family") or "external")
-        title = f"[IOC lookup] {source} reports data on {indicator}"
-        finding_count += 1
-        existing_finding = session.scalar(
-            select(ProbabilisticFinding).where(
-                ProbabilisticFinding.case_id == case_id, ProbabilisticFinding.title == title
-            )
-        )
-        if existing_finding is None:
-            session.add(
-                ProbabilisticFinding(
-                    case_id=case_id,
-                    evidence_id=evidence.id,
-                    module_id=_PROMOTE_MODULE,
-                    severity="medium",
-                    title=title,
-                    description=(
-                        f"{source} ({family}) returned a result for {indicator} in an IOC lookup "
-                        f"retrieved {performed_at.isoformat()}. External-source claim reported "
-                        f"verbatim — a lead, not confirmed QAIF evidence."
-                    ),
-                    observed_at=performed_at,
-                    observed_at_original_tz=zone_provenance(performed_at),
-                    confidence=_PROMOTED_LEAD_CONFIDENCE,
-                    method_description=f"IOC lookup fan-out to external source {source}",
-                    limitations="external-source claim; not confirmed by QAIF; a lead pending "
-                    "analysis",
-                )
-            )
-
-    # 5. AUDIT (R10) — full provenance: searched → sources claimed → operator opened case → sealed.
+    # 3. AUDIT (R10) — full provenance: searched → sources claimed → operator opened case → sealed.
     # The actor carries the access role that authorized this write (promoter is the pure identity on
     # opened_by/custody; the audit records identity + role).
     record_audit(
@@ -696,11 +801,11 @@ def promote_ioc(
         case_id=case_id,
         occurred_at=now,
         details=(
-            f"indicator={indicator}; detected_type={effective_type}; "
+            f"indicator={indicator}; detected_type={seal.detected_type}; "
             f"target={'existing' if mode == 'existing' else 'new'} case_id={case_id}; "
-            f"sources=[{', '.join(sources)}]; lookup_performed_at={performed_at.isoformat()}; "
-            f"promoted_at={now.isoformat()}; entity_id={entity.id}; evidence_id={evidence.id}; "
-            f"sha256={sha256}"
+            f"sources=[{', '.join(seal.sources)}]; lookup_performed_at={performed_at.isoformat()}; "
+            f"promoted_at={now.isoformat()}; entity_id={seal.entity_id}; "
+            f"evidence_id={seal.evidence_id}; sha256={seal.sha256}"
         ),
     )
 
@@ -708,11 +813,112 @@ def promote_ioc(
     return PromoteOutcome(
         case_id=case_id,
         created=created,
-        entity_id=entity.id,
-        evidence_id=evidence.id,
-        sha256=sha256,
-        finding_count=finding_count,
+        entity_id=seal.entity_id,
+        evidence_id=seal.evidence_id,
+        sha256=seal.sha256,
+        finding_count=seal.finding_count,
         custody_started=True,
+    )
+
+
+# -- add to case: the FOURTH audited write ----------------------------------
+
+_ADD_EVIDENCE_AUDIT_ACTION = "case.add_evidence"
+
+
+@dataclass(frozen=True)
+class AddToCaseOutcome:
+    """The result of adding ONE finding to an existing case: the sealed intel-snapshot + its
+    ACQUIRED custody event, the probabilistic entity, and the finding(s) created/reused."""
+
+    case_id: int
+    evidence_id: int
+    entity_id: int
+    sha256: str
+    finding_ids: tuple[int, ...]
+    custody_entry_id: int
+    custody_action: str
+    custody_actor: str
+    custody_recorded_at: datetime
+    custody_prev_hash: str
+    custody_entry_hash: str
+
+
+def add_finding_to_case(
+    session: Session,
+    *,
+    case_id: int,
+    indicator: str,
+    detected_type: str | None,
+    lookup_result: dict[str, Any],
+    lookup_performed_at: datetime,
+    actor: str,
+    role: str,
+    now: datetime,
+) -> AddToCaseOutcome:
+    """Add ONE finding to an EXISTING opened case — the FOURTH audited write (R10). "Looking !=
+    collecting; adding = collecting": each add is exactly ONE ACQUIRED custody event sealing that
+    single finding as intel-snapshot evidence UNDER the case's chain. ATOMIC: ONE transaction, all
+    steps commit or ANY failure rolls back (no orphan evidence/custody).
+
+    DISTINCT from promote (out-of-case → creates/seeds a case): this collects INTO a case already
+    opened — so the case MUST exist (404 if not). Reuses the SHARED :func:`_seal_snapshot_into_case`
+    for the sealing (probabilistic entity + intel-snapshot + ONE ACQUIRED custody + probabilistic
+    finding, R4 — a claim record, never confirmed), then writes its OWN R10 audit under a distinct
+    ``case.add_evidence`` action. Idempotent by (case, sha256): re-adding an identical finding
+    reuses the snapshot and never double-seals custody.
+    """
+    case = session.get(Case, case_id)
+    if case is None:
+        raise CaseNotFoundError(f"case {case_id} does not exist")
+
+    performed_at = (
+        lookup_performed_at
+        if lookup_performed_at.tzinfo is not None
+        else lookup_performed_at.replace(tzinfo=UTC)
+    )
+
+    # ONE finding = ONE snapshot = ONE ACQUIRED custody event (the single-result list is the seal).
+    seal = _seal_snapshot_into_case(
+        session,
+        case_id=case_id,
+        indicator=indicator,
+        detected_type=detected_type,
+        lookup_results=[lookup_result],
+        lookup_performed_at=lookup_performed_at,
+        actor=actor,
+        now=now,
+    )
+
+    # R10 audit — a DISTINCT act from promote: in-case evidence collection (case.add_evidence).
+    record_audit(
+        session,
+        actor=_audit_actor(actor, role),
+        action=_ADD_EVIDENCE_AUDIT_ACTION,
+        target=f"case:{case_id}",
+        case_id=case_id,
+        occurred_at=now,
+        details=(
+            f"indicator={indicator}; detected_type={seal.detected_type}; case_id={case_id}; "
+            f"sources=[{', '.join(seal.sources)}]; lookup_performed_at={performed_at.isoformat()}; "
+            f"added_at={now.isoformat()}; entity_id={seal.entity_id}; "
+            f"evidence_id={seal.evidence_id}; sha256={seal.sha256}"
+        ),
+    )
+
+    session.commit()
+    return AddToCaseOutcome(
+        case_id=case_id,
+        evidence_id=seal.evidence_id,
+        entity_id=seal.entity_id,
+        sha256=seal.sha256,
+        finding_ids=seal.finding_ids,
+        custody_entry_id=seal.custody_entry_id,
+        custody_action=seal.custody_action,
+        custody_actor=seal.custody_actor,
+        custody_recorded_at=seal.custody_recorded_at,
+        custody_prev_hash=seal.custody_prev_hash,
+        custody_entry_hash=seal.custody_entry_hash,
     )
 
 

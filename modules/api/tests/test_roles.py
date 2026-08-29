@@ -145,9 +145,9 @@ def test_reads_work_for_both_roles(role: str) -> None:
 
 
 def test_role_gate_adds_no_write_route() -> None:
-    """The role gate must NOT add a write route — the writes stay the intentional allowlist (which
-    Part 3b consciously grew to three: review + promote + open-case)."""
+    """The role gate must NOT add a write route — the writes stay the intentional allowlist (grown
+    consciously to four: review + promote + open-case + add-to-case)."""
     case, rows = build_rows()
     client, _, _ = make_client(case=case, rows=rows)
     writes = assert_write_routes(client.app)  # type: ignore[arg-type]
-    assert len(writes) == 3
+    assert len(writes) == 4
