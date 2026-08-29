@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from core.db.session import engine_from_url, session_factory
+from modules.ingestion.sandbox import TriageClient
 from modules.ingestion.wazuh import WazuhModule
 from modules.lookup.dispatcher import IocLookupDispatcher
 
@@ -30,6 +31,9 @@ from .errors import (
     PromoteError,
     PromoterRequiredError,
     ReadOnlyViolationError,
+    SandboxRefusedError,
+    SandboxSampleNotFoundError,
+    SandboxUnavailableError,
     SuggestionNotFoundError,
 )
 from .inventory import assert_write_routes
@@ -56,17 +60,25 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def forbidden(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse(status_code=403, content={"detail": str(exc)})
 
+    async def bad_gateway(request: Request, exc: Exception) -> JSONResponse:
+        # An EXTERNAL dependency (the Triage sandbox) is down/unconfigured — an honest upstream
+        # failure, never our bug. The detail is key-redacted by the client, so surfacing it is safe.
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
     async def internal(request: Request, exc: Exception) -> JSONResponse:
         # Never leak internals: a bug — including a read-path write attempt — is a generic 500.
         return JSONResponse(status_code=500, content={"detail": "internal server error"})
 
     app.add_exception_handler(CaseNotFoundError, not_found)
     app.add_exception_handler(SuggestionNotFoundError, not_found)
+    app.add_exception_handler(SandboxSampleNotFoundError, not_found)
     app.add_exception_handler(ApproverRequiredError, unprocessable)
     app.add_exception_handler(PromoterRequiredError, unprocessable)
     app.add_exception_handler(OpenerRequiredError, unprocessable)
     app.add_exception_handler(ActorRequiredError, unprocessable)
     app.add_exception_handler(ForbiddenRoleError, forbidden)
+    app.add_exception_handler(SandboxRefusedError, forbidden)
+    app.add_exception_handler(SandboxUnavailableError, bad_gateway)
     app.add_exception_handler(PromoteError, bad_request)
     app.add_exception_handler(ReadOnlyViolationError, internal)
     app.add_exception_handler(Exception, internal)
@@ -80,6 +92,7 @@ def create_app(
     correlation_source: CorrelationSource | None = None,
     lookup_dispatcher: IocLookupDispatcher | None = None,
     wazuh_module: WazuhModule | None = None,
+    sandbox_client: TriageClient | None = None,
 ) -> FastAPI:
     """Build the ASGI app. Injected factories/source override those derived from ``config``.
 
@@ -95,6 +108,12 @@ def create_app(
     ``wazuh_module`` is the READ-ONLY Wazuh alert feed for ``GET /wazuh/alerts``. Tests inject one;
     when ``None``, it is built lazily from the environment on first use. It only READS alerts from
     the Wazuh Indexer (never writes to Wazuh) and touches no QAIF case/custody/database state.
+
+    ``sandbox_client`` is the Triage client for the PUBLIC free-analysis path
+    (``POST /sandbox/submit`` and ``GET /sandbox/report/{sample_id}``). Tests inject one; when
+    ``None``, it is built lazily from the environment on first use. That path is public-by-design —
+    an arbitrary file dropped for analysis, OUTSIDE any case: it creates NO case, custody, or
+    evidence, so it is NOT a case write (the write-route guard stays at four).
     """
     config = config or ApiConfig.from_env()
 
@@ -109,6 +128,7 @@ def create_app(
     app.state.correlation_source = correlation_source or NullCorrelationSource()
     app.state.lookup_dispatcher = lookup_dispatcher
     app.state.wazuh_module = wazuh_module
+    app.state.sandbox_client = sandbox_client
 
     if config.cors_origins:
         app.add_middleware(
