@@ -193,6 +193,11 @@ ignore_missing_imports = true
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
 minversion = "8.0"
+# Put the repo root on sys.path so tests can import the operator-only `scripts` package
+# (e.g. scripts.seed_crypto_trace), which is intentionally NOT part of the installed
+# distribution. Needed because the `pytest` console script — unlike `python -m pytest` —
+# does not add the CWD; without this, `make test` fails to import a scripts-backed test.
+pythonpath = ["."]
 # Unit tests live in tests/. The crypto module additionally co-locates its real-API
 # integration tests under modules/analysis/crypto/tests/ so `pytest modules/analysis/
 # crypto -m integration` (the module-scoped command) collects them; listing that path
