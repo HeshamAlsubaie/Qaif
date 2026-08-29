@@ -742,20 +742,35 @@ class OpenCaseResponse(_Model):
 # read-only feed (like /lookup): it queries the Wazuh Indexer and writes NOTHING to QAIF.
 
 
+class WazuhMitre(_Model):
+    """The rule's MITRE ATT&CK mapping, carried verbatim from the alert (forensic context, not a
+    QAIF attribution). Each field is a list Wazuh emits; any may be empty when the rule maps only
+    some of them."""
+
+    id: list[str] = Field(default_factory=list)
+    tactic: list[str] = Field(default_factory=list)
+    technique: list[str] = Field(default_factory=list)
+
+
 class WazuhRule(_Model):
-    """The Wazuh rule that fired: its id, severity ``level``, description, and groups."""
+    """The Wazuh rule that fired: its id, severity ``level``, description, groups, and — when the rule
+    carries one — its MITRE ATT&CK mapping. ``mitre`` is ``None`` when the alert had none (never
+    fabricated)."""
 
     id: str
     level: int | None
     description: str
     groups: list[str] = Field(default_factory=list)
+    mitre: WazuhMitre | None = None
 
 
 class WazuhAgent(_Model):
-    """The Wazuh agent (monitored host) the alert came from."""
+    """The Wazuh agent (monitored host) the alert came from. ``ip`` is the agent's address when the
+    alert carried one (also extracted separately as a searchable ``ip`` indicator); ``None`` otherwise."""
 
     id: str
     name: str
+    ip: str | None = None
 
 
 class WazuhIndicator(_Model):
