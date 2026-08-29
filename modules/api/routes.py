@@ -23,7 +23,7 @@ from . import serialize, service
 from .config import ApiConfig
 from .correlations import CorrelationSource
 from .db import read_session_dependency, write_session_dependency
-from .errors import ApproverRequiredError, PromoterRequiredError
+from .errors import ApproverRequiredError, ForbiddenRoleError, PromoterRequiredError
 from .inventory import READ_ONLY_QUERY_EXTRA
 from .schemas import (
     CaseSummaryResponse,
@@ -120,6 +120,48 @@ def _resolve_promoter(
             "(the 'promoter' field or 'x-qaif-actor' header), or configure API_PROMOTER_IDENTITY"
         )
     return promoter
+
+
+# The two access roles. Viewer is read-only (all reads, no writes); Investigator additionally holds
+# the two write routes (R6 review, promote). Values are the canonical spellings recorded in audit.
+VIEWER = "Viewer"
+INVESTIGATOR = "Investigator"
+_ROLES_BY_KEY = {VIEWER.lower(): VIEWER, INVESTIGATOR.lower(): INVESTIGATOR}
+
+
+def _resolve_role(request_role_header: str | None, config: ApiConfig) -> str:
+    """The caller's access role — ``Viewer`` (read-only) or ``Investigator`` (may write).
+
+    Mirrors :func:`_resolve_promoter`: role is conceptually a property of the authenticated
+    principal, with a header stand-in NOW and a seam for real auth later. Resolution order:
+
+    1. IAM SEAM — when auth is wired, the role IS the authenticated principal's role (from their
+       verified session/JWT claims), resolved here and the header stand-in ignored. Until then there
+       is no authenticated user, so we fall through.
+    2. The explicit stand-in NOW: the ``x-qaif-role`` header (``Viewer``|``Investigator``,
+       case-insensitive).
+    3. The server's configured default (``API_DEFAULT_ROLE``), used only when no header is present.
+
+    FAILS CLOSED to ``Viewer`` (least privilege): a missing, empty, or UNRECOGNIZED value yields
+    ``Viewer``, never ``Investigator``. So a garbage role can never accidentally grant write
+    access — the worst a malformed request gets is read-only. This function NEVER raises: reads
+    must work for everyone; the write gate (:func:`require_investigator`) is where a Viewer is
+    refused.
+    """
+    # 1. IAM seam: `role = <authenticated principal's role>` goes here once auth lands.
+    raw = (request_role_header or "").strip() or (config.default_role or "").strip()
+    return _ROLES_BY_KEY.get(raw.lower(), VIEWER)
+
+
+def require_investigator(role: str) -> None:
+    """Gate a write route: raise a clean 403 unless *role* is ``Investigator``.
+
+    The backend is the REAL guarantee — the UI will also hide write actions from Viewers, but this
+    check enforces regardless of UI. Raised BEFORE any state change, so a refused write leaves no
+    evidence, custody, or audit row behind.
+    """
+    if role != INVESTIGATOR:
+        raise ForbiddenRoleError("this action requires the Investigator role")
 
 
 router = APIRouter()
@@ -232,12 +274,19 @@ def review_suggestion(
     body: ReviewRequest,
     session: Session = Depends(write_session_dependency),
     config: ApiConfig = Depends(get_config),
+    x_qaif_role: str | None = Header(default=None),
 ) -> ReviewResponse:
     """THE ONE WRITE: record a human's approve/reject decision on one suggestion (R6/R10).
 
     Writes ONLY the suggestion's review status (who/when) and one audit row — never evidence,
     custody, the graph, findings, or the timeline. Idempotent on a repeated identical decision.
+
+    Investigator-only: a Viewer is refused with a 403 BEFORE any write (see
+    :func:`require_investigator`). The resolved role is recorded alongside the approver in the R10
+    audit attribution.
     """
+    role = _resolve_role(x_qaif_role, config)
+    require_investigator(role)
     approver = _resolve_approver(body.approver, config)
     outcome = service.review_suggestion(
         session,
@@ -245,6 +294,7 @@ def review_suggestion(
         suggestion_id=suggestion_id,
         decision=body.decision,
         approver=approver,
+        role=role,
         note=body.note,
         now=datetime.now(UTC),
     )
@@ -266,6 +316,7 @@ def promote_to_case(
     session: Session = Depends(write_session_dependency),
     config: ApiConfig = Depends(get_config),
     x_qaif_actor: str | None = Header(default=None),
+    x_qaif_role: str | None = Header(default=None),
 ) -> PromoteResponse:
     """THE SECOND WRITE: promote an IOC lookup into a case, under chain of custody (R2/R3/R4/R10).
 
@@ -285,7 +336,13 @@ def promote_to_case(
     the case's ``opened_by``, the ACQUIRED custody actor, and the R10 audit actor (all set in
     :func:`service.promote_ioc`). A promotion with no resolvable promoter is a clean 422,
     independent of the approver knob.
+
+    Investigator-only: a Viewer is refused with a 403 BEFORE any write (see
+    :func:`require_investigator`) — no case, evidence, custody, or audit row is created. The
+    resolved role is recorded alongside the promoter in the R10 audit attribution.
     """
+    role = _resolve_role(x_qaif_role, config)
+    require_investigator(role)
     promoter = _resolve_promoter(body.promoter, x_qaif_actor, config)
     target = body.target
     if target.mode == "existing":
@@ -303,6 +360,7 @@ def promote_to_case(
         new_title=new_title,
         existing_case_id=existing_case_id,
         promoter=promoter,
+        role=role,
         now=datetime.now(UTC),
     )
     return PromoteResponse(

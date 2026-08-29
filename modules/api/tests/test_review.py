@@ -42,7 +42,8 @@ def test_approve_updates_status_and_writes_one_audit_row() -> None:
     assert [type(o).__name__ for o in writer.added] == ["AuditLog"]
     audit = writer.added[0]
     assert isinstance(audit, AuditLog)
-    assert audit.actor == "lead.investigator"
+    # R10 attribution carries the identity AND the access role that authorized the write.
+    assert audit.actor == "lead.investigator (Investigator)"
     assert audit.target == "ai_suggestion:300"
     assert audit.case_id == CASE_ID
     assert "decision=approved" in (audit.details or "")
@@ -120,3 +121,23 @@ def test_suggestion_from_another_case_is_404() -> None:
         json={"decision": "approved", "approver": "x"},
     )
     assert resp.status_code == 404
+
+
+def test_viewer_cannot_review_403_and_writes_nothing() -> None:
+    """A Viewer hitting the R6 review write is refused with a 403 BEFORE any write — the suggestion
+    is untouched and NO audit row is written (the role gate fires ahead of the service layer).
+
+    Cross-cutting role RESOLUTION (fail-closed default, case-insensitivity, config default) and the
+    reads-work-for-both-roles guarantee are proven in ``test_roles.py``."""
+    case, rows = build_rows()
+    client, _, writer = make_client(case=case, rows=rows, role="Viewer")
+    resp = client.post(
+        f"/cases/{CASE_ID}/suggestions/300/review",
+        json={"decision": "approved", "approver": "lead.investigator"},
+    )
+    assert resp.status_code == 403
+    assert "Investigator role" in resp.json()["detail"]
+    # Nothing written: suggestion unchanged, no audit row, no commit.
+    assert _suggestion(rows, 300).status == "pending"
+    assert writer.added == []
+    assert writer.committed == 0

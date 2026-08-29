@@ -253,6 +253,8 @@ def test_integration_api_on_real_postgres(pg_session: Session) -> None:
     app.dependency_overrides[read_session_dependency] = lambda: pg_session
     app.dependency_overrides[write_session_dependency] = lambda: pg_session
     client = TestClient(app, raise_server_exceptions=False)
+    # The R6 review is Investigator-only; act as one for the write (reads are ungated).
+    client.headers["x-qaif-role"] = "Investigator"
 
     before = _counts(pg_session)
 

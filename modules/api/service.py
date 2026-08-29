@@ -54,6 +54,15 @@ _REVIEW_ACTION = "ai_suggestion.review"
 # Decision (request vocabulary) → suggestion status (the DB's CHECK vocabulary: accepted|rejected).
 _DECISION_STATUS = {"approved": "accepted", "rejected": "rejected"}
 
+
+def _audit_actor(identity: str, role: str) -> str:
+    """The R10 audit actor: the identity annotated with the access role that authorized the write,
+    e.g. ``"analyst.hesham (Investigator)"``. The role is part of write attribution — who acted AND
+    under what authority — while the identity alone stays the entity/custody field (a person, not a
+    role). Only Investigator writes reach this (a Viewer is refused before any audit)."""
+    return f"{identity} ({role})"
+
+
 # A Select of any row shape — lets ``_scope`` add a case filter while preserving the exact
 # statement type it was handed (so each group's row type survives to ``session.scalars``).
 _SelectT = TypeVar("_SelectT", bound="Select[Any]")
@@ -528,6 +537,7 @@ def promote_ioc(
     new_title: str | None,
     existing_case_id: int | None,
     promoter: str,
+    role: str,
     now: datetime,
 ) -> PromoteOutcome:
     """Promote an IOC lookup into a case — the SECOND audited write (R10). ATOMIC: ONE transaction,
@@ -676,9 +686,11 @@ def promote_ioc(
             )
 
     # 5. AUDIT (R10) — full provenance: searched → sources claimed → operator opened case → sealed.
+    # The actor carries the access role that authorized this write (promoter is the pure identity on
+    # opened_by/custody; the audit records identity + role).
     record_audit(
         session,
-        actor=promoter,
+        actor=_audit_actor(promoter, role),
         action=_PROMOTE_AUDIT_ACTION,
         target=f"case:{case_id}",
         case_id=case_id,
@@ -988,6 +1000,7 @@ def review_suggestion(
     suggestion_id: int,
     decision: str,
     approver: str,
+    role: str,
     note: str | None,
     now: datetime,
 ) -> ReviewOutcome:
@@ -1029,7 +1042,7 @@ def review_suggestion(
         details = f"{details}; note={note}"
     record_audit(
         session,
-        actor=approver,
+        actor=_audit_actor(approver, role),
         action=_REVIEW_ACTION,
         target=f"ai_suggestion:{suggestion_id}",
         case_id=case_id,

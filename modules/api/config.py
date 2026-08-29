@@ -46,6 +46,9 @@ class ApiConfig:
     * ``approver_identity`` — the fallback approver id used when a review omits one (R6/R10).
     * ``promoter_identity`` — the fallback investigator id used when a promotion omits one (R10).
       A SEPARATE knob from ``approver_identity`` (see module docstring).
+    * ``default_role`` — the fallback access role (``Viewer``|``Investigator``) used when a request
+      carries no ``x-qaif-role`` header. When unset (or unrecognized) role resolution FAILS CLOSED
+      to ``Viewer`` (least privilege); it is never used to grant Investigator implicitly.
     """
 
     read_database_url: str | None = None
@@ -53,6 +56,7 @@ class ApiConfig:
     cors_origins: tuple[str, ...] = field(default_factory=lambda: DEFAULT_CORS_ORIGINS)
     approver_identity: str | None = None
     promoter_identity: str | None = None
+    default_role: str | None = None
 
     @classmethod
     def from_env(cls) -> ApiConfig:
@@ -72,4 +76,5 @@ class ApiConfig:
             cors_origins=origins or DEFAULT_CORS_ORIGINS,
             approver_identity=(os.environ.get("API_APPROVER_IDENTITY") or "").strip() or None,
             promoter_identity=(os.environ.get("API_PROMOTER_IDENTITY") or "").strip() or None,
+            default_role=(os.environ.get("API_DEFAULT_ROLE") or "").strip() or None,
         )

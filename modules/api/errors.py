@@ -42,5 +42,13 @@ class PromoteError(ApiError):
     client-correctable request problem, distinct from a missing case (404) or a bug (500)."""
 
 
+class ForbiddenRoleError(ApiError):
+    """A request lacks the role required for the action it attempted (→ 403).
+
+    The two write routes (R6 review, promote) require the Investigator role; a Viewer (the
+    fail-closed default) hitting either is refused HERE, before any state change — no evidence, no
+    custody, no audit row is written. Reads are ungated, so a Viewer investigates freely."""
+
+
 class ReadOnlyViolationError(ApiError):
     """A session on the read path attempted to flush a write — a bug the guard refuses (R5)."""

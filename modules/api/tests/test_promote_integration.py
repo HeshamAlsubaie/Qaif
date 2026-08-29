@@ -108,7 +108,9 @@ def pg_session() -> Iterator[Session]:
         engine.dispose()
 
 
-def _client(pg_session: Session, *, config: ApiConfig | None = None) -> TestClient:
+def _client(
+    pg_session: Session, *, config: ApiConfig | None = None, role: str | None = "Investigator"
+) -> TestClient:
     # No approver_identity configured: promotion must resolve its promoter from the request (field/
     # header) or its own API_PROMOTER_IDENTITY knob — never the R6 AI-review approver.
     app = create_app(
@@ -124,7 +126,12 @@ def _client(pg_session: Session, *, config: ApiConfig | None = None) -> TestClie
 
     app.dependency_overrides[read_session_dependency] = lambda: pg_session
     app.dependency_overrides[write_session_dependency] = _write_dep
-    return TestClient(app, raise_server_exceptions=False)
+    client = TestClient(app, raise_server_exceptions=False)
+    # Promotion is Investigator-only; the write tests act as one by default (a Viewer 403s before
+    # any write). ``role=None``/``"Viewer"`` exercises the fail-closed gate.
+    if role is not None:
+        client.headers["x-qaif-role"] = role
+    return client
 
 
 @pytest.mark.integration
@@ -205,7 +212,9 @@ def test_promote_new_case_creates_the_full_custody_sealed_case(pg_session: Sessi
         ).all()
     )
     assert len(audits) == 1
-    assert audits[0].actor == _PROMOTER
+    # R10 attribution carries the identity AND the access role that authorized the write; the case's
+    # opened_by and the custody actor stay the pure identity (a person, not a role).
+    assert audits[0].actor == f"{_PROMOTER} (Investigator)"
     assert _INDICATOR in (audits[0].details or "")
 
 
@@ -365,7 +374,7 @@ def test_promote_attributes_to_the_x_qaif_actor_header(pg_session: Session) -> N
             )
         ).all()
     )
-    assert audits and audits[0].actor == header_actor
+    assert audits and audits[0].actor == f"{header_actor} (Investigator)"
 
 
 @pytest.mark.integration
@@ -398,3 +407,29 @@ def test_promote_without_any_promoter_is_422_not_the_approver_error(pg_session: 
     assert "attributable to an investigator" in detail
     assert "promoter" in detail
     assert "approver" not in detail.lower()  # never the R6 approver error
+
+
+@pytest.mark.integration
+def test_promote_as_viewer_is_403_and_writes_nothing_to_the_database(pg_session: Session) -> None:
+    """A Viewer promoting is refused with a 403 against a REAL database — proving the gate fires
+    before any write: case, evidence, and custody row counts are unchanged (nothing rolled back
+    because nothing was ever written)."""
+    from core.cases.models import Case
+    from core.db.models import Evidence
+    from core.evidence.models import ChainOfCustody
+
+    before = {
+        "cases": pg_session.scalar(select(func.count()).select_from(Case)),
+        "evidence": pg_session.scalar(select(func.count()).select_from(Evidence)),
+        "custody": pg_session.scalar(select(func.count()).select_from(ChainOfCustody)),
+    }
+
+    resp = _client(pg_session, role="Viewer").post(
+        "/cases/promote", json=_body({"mode": "new", "title": "viewer must not write"})
+    )
+    assert resp.status_code == 403
+    assert "Investigator role" in resp.json()["detail"]
+
+    assert pg_session.scalar(select(func.count()).select_from(Case)) == before["cases"]
+    assert pg_session.scalar(select(func.count()).select_from(Evidence)) == before["evidence"]
+    assert pg_session.scalar(select(func.count()).select_from(ChainOfCustody)) == before["custody"]

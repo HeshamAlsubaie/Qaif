@@ -23,6 +23,7 @@ from .correlations import CorrelationSource, NullCorrelationSource
 from .errors import (
     ApproverRequiredError,
     CaseNotFoundError,
+    ForbiddenRoleError,
     PromoteError,
     PromoterRequiredError,
     ReadOnlyViolationError,
@@ -49,6 +50,9 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def bad_request(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
+    async def forbidden(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
+
     async def internal(request: Request, exc: Exception) -> JSONResponse:
         # Never leak internals: a bug — including a read-path write attempt — is a generic 500.
         return JSONResponse(status_code=500, content={"detail": "internal server error"})
@@ -57,6 +61,7 @@ def _install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(SuggestionNotFoundError, not_found)
     app.add_exception_handler(ApproverRequiredError, unprocessable)
     app.add_exception_handler(PromoterRequiredError, unprocessable)
+    app.add_exception_handler(ForbiddenRoleError, forbidden)
     app.add_exception_handler(PromoteError, bad_request)
     app.add_exception_handler(ReadOnlyViolationError, internal)
     app.add_exception_handler(Exception, internal)

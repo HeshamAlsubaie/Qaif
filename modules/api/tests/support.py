@@ -283,8 +283,14 @@ def make_client(
     config: ApiConfig | None = None,
     write_session: WriteFakeSession | None = None,
     read_session: ReadOnlyFakeSession | None = None,
+    role: str | None = "Investigator",
 ) -> tuple[TestClient, ReadOnlyFakeSession, WriteFakeSession]:
-    """Build the app with the read/write session dependencies overridden by fakes."""
+    """Build the app with the read/write session dependencies overridden by fakes.
+
+    ``role`` sets a default ``x-qaif-role`` header on the client so write-route tests act as an
+    Investigator by default (reads are ungated, so the header is harmless for them). Pass
+    ``role="Viewer"`` to exercise the fail-closed read-only path, or ``role=None`` to send no header
+    (which the backend also resolves to Viewer)."""
     reader = read_session or ReadOnlyFakeSession(case, rows)
     writer = write_session or WriteFakeSession(rows)
     app = create_app(
@@ -296,4 +302,6 @@ def make_client(
     app.dependency_overrides[read_session_dependency] = lambda: reader
     app.dependency_overrides[write_session_dependency] = lambda: writer
     client = TestClient(app, raise_server_exceptions=False)
+    if role is not None:
+        client.headers["x-qaif-role"] = role
     return client, reader, writer
