@@ -445,6 +445,19 @@ class IocLookupDispatcher:
             ),
         ]
 
+        # The Triage sandbox corpus is a READ-ONLY hash source too: does Triage hold a public
+        # report for this hash? Added only when a key is configured (its search needs auth);
+        # wrapped in the same caching layer as the other reputation sources. It only ever
+        # searches — it never submits (unit 2.4's read-only lookup adapter).
+        from modules.ingestion.sandbox.config import TriageConfig
+        from modules.ingestion.sandbox.triage import TriageClient, TriageSource
+
+        triage_cfg = TriageConfig.from_env()
+        if triage_cfg.api_key:
+            reputation_sources.append(
+                CachingReputationSource(TriageSource(TriageClient(triage_cfg)), rep_cache)
+            )
+
         osint_cache = cache("osint", osint_cfg.cache_ttl_seconds)
 
         def osint_http() -> JsonHttpClient:
@@ -516,6 +529,7 @@ class IocLookupDispatcher:
             osint_cfg.ipqualityscore_api_key,
             crypto_cfg.blockchain_com_api_key,
             crypto_cfg.etherscan_api_key,
+            triage_cfg.api_key,
         ]
         return cls(
             reputation_sources=reputation_sources,

@@ -186,6 +186,29 @@ def test_url_extracts_host_and_dispatches_domain_sources() -> None:
     assert result.note is not None and "phish.example.org" in result.note
 
 
+def test_url_result_is_labelled_resolved_from_url() -> None:
+    shodan = OsintSpy("Shodan", supports_domain=True)
+    dispatcher = IocLookupDispatcher(osint_sources=[shodan])
+    result = dispatcher.lookup("http://tracker.bad.example/announce")
+    label = result.results[0].resolved_from
+    assert label is not None and "resolved from URL -> domain" in label
+    # A non-URL lookup carries no resolved_from provenance.
+    plain = IocLookupDispatcher(osint_sources=[OsintSpy("Shodan", supports_domain=True)]).lookup(
+        "bad.example"
+    )
+    assert plain.results[0].resolved_from is None
+
+
+def test_auto_detected_eth_tx_hash_routes_to_transaction() -> None:
+    evm = WalletSpy("ethereum")
+    dispatcher = IocLookupDispatcher(evm_source=evm)
+    txid = "0x" + "d" * 64
+    result = dispatcher.lookup(txid)
+    assert result.detected_type == IndicatorType.ETH_TX.value
+    assert evm.tx_calls == [txid]  # transaction(), not address_transactions()
+    assert evm.address_calls == []
+
+
 def test_eth_address_dispatches_to_evm_source() -> None:
     evm = WalletSpy("ethereum")
     btc = WalletSpy("bitcoin")
@@ -322,6 +345,18 @@ def test_every_result_is_marked_external_claim() -> None:
         as_dict = r.to_dict()
         assert as_dict["tier"] == EXTERNAL_CLAIM_TIER
         assert as_dict["confirmed"] is False
+
+
+def test_envelope_and_per_source_carry_timing() -> None:
+    shodan = OsintSpy("Shodan", supports_ip=True)
+    dispatcher = IocLookupDispatcher(osint_sources=[shodan])
+    result = dispatcher.lookup("8.8.8.8")
+    assert result.elapsed_ms >= 0.0
+    assert result.results[0].elapsed_ms >= 0.0
+    as_dict = result.to_dict()
+    assert "elapsed_ms" in as_dict
+    assert "elapsed_ms" in as_dict["results"][0]
+    assert "resolved_from" in as_dict["results"][0]
 
 
 def test_result_envelope_serializes_to_json_safe_dict() -> None:

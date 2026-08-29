@@ -57,6 +57,7 @@ cti = [
 "ingestion.network" = "modules.ingestion.network:build_module"
 "ingestion.cti" = "modules.ingestion.cti:build_module"
 "ingestion.darkweb" = "modules.ingestion.darkweb:build_module"
+"ingestion.sandbox" = "modules.ingestion.sandbox:build_module"
 "analysis.crypto" = "modules.analysis.crypto:build_module"
 "analysis.mixer" = "modules.analysis.mixer:build_module"
 "analysis.contract" = "modules.analysis.contract:build_module"
@@ -82,6 +83,7 @@ packages = [
     "modules.ingestion.network",
     "modules.ingestion.cti",
     "modules.ingestion.darkweb",
+    "modules.ingestion.sandbox",
     "modules.analysis",
     "modules.analysis.crypto",
     "modules.analysis.mixer",
@@ -204,6 +206,7 @@ testpaths = [
     "modules/analysis/osint/tests",
     "modules/analysis/keyword_collection/tests",
     "modules/lookup/tests",
+    "modules/ingestion/sandbox/tests",
     "modules/correlation/graph/tests",
     "modules/correlation/timeline/tests",
     "modules/correlation/attribution/tests",

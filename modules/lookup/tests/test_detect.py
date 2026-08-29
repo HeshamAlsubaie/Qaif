@@ -20,8 +20,16 @@ _EICAR_SHA256 = (
 @pytest.mark.parametrize(
     ("raw", "expected_type", "expected_detail"),
     [
-        ("d41d8cd98f00b204e9800998ecf8427e", IndicatorType.FILE_HASH, "md5"),  # pragma: allowlist secret
-        ("da39a3ee5e6b4b0d3255bfef95601890afd80709", IndicatorType.FILE_HASH, "sha1"),  # pragma: allowlist secret
+        (
+            "d41d8cd98f00b204e9800998ecf8427e",  # pragma: allowlist secret
+            IndicatorType.FILE_HASH,
+            "md5",
+        ),  # pragma: allowlist secret
+        (
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709",  # pragma: allowlist secret
+            IndicatorType.FILE_HASH,
+            "sha1",
+        ),  # pragma: allowlist secret
         (_EICAR_SHA256, IndicatorType.FILE_HASH, "sha256"),
         ("8.8.8.8", IndicatorType.IP, "ipv4"),
         ("2001:4860:4860::8888", IndicatorType.IP, "ipv6"),
@@ -29,8 +37,13 @@ _EICAR_SHA256 = (
         ("sub.evil-domain.co.uk", IndicatorType.DOMAIN, "domain"),
         ("https://malicious.example.com/path?x=1", IndicatorType.URL, "url"),
         ("0x" + "a" * 40, IndicatorType.ETH_ADDRESS, "evm-address"),
+        ("0x" + "b" * 64, IndicatorType.ETH_TX, "evm-tx"),
         ("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", IndicatorType.BTC_ADDRESS, "base58"),
-        ("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", IndicatorType.BTC_ADDRESS, "bech32"),  # pragma: allowlist secret
+        (
+            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",  # pragma: allowlist secret
+            IndicatorType.BTC_ADDRESS,
+            "bech32",
+        ),  # pragma: allowlist secret
     ],
 )
 def test_detect_maps_each_type(
@@ -76,8 +89,14 @@ def test_eth_address_is_lowercased() -> None:
 
 
 def test_bare_64_hex_is_sha256_not_a_txid_guess() -> None:
-    # A 64-hex value is read as SHA-256 (the explicit rule), never guessed as a chain txid.
+    # A BARE 64-hex value is read as SHA-256 (the explicit rule), never guessed as a BTC txid.
     assert detect("f" * 64).type is IndicatorType.FILE_HASH
+
+
+def test_0x_prefixed_64_hex_is_an_eth_tx_not_an_address() -> None:
+    # 0x + 64 hex is an EVM transaction hash; 0x + 40 hex is an EVM address. Distinct forms.
+    assert detect("0x" + "c" * 64).type is IndicatorType.ETH_TX
+    assert detect("0x" + "c" * 40).type is IndicatorType.ETH_ADDRESS
 
 
 @pytest.mark.parametrize(
