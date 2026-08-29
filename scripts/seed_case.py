@@ -474,7 +474,7 @@ def _seed_entities(session: Session) -> tuple[dict[str, Entity], int]:
         (
             "filehash",
             "FileHash",
-            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",  # pragma: allowlist secret
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",  # noqa: E501  # noqa: E501  # pragma: allowlist secret
             _at(*_D1, 9, 11),
             "analysis.sandbox",
             None,
@@ -524,7 +524,7 @@ def _seed_entities(session: Session) -> tuple[dict[str, Entity], int]:
         (
             "onion",
             "OnionAddress",
-            "qaifdemoonionv3exampleaddressabcdefghijklmnopqrstuvwx.onion",  # pragma: allowlist secret
+            "qaifdemoonionv3exampleaddressabcdefghijklmnopqrstuvwx.onion",  # noqa: E501  # noqa: E501  # pragma: allowlist secret
             _at(*_D2, 10, 0),
             "ingestion.darkweb",
             None,
