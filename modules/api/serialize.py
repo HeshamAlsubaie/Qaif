@@ -29,6 +29,12 @@ from .schemas import (
     CaseSummaryResponse,
     CorrelationResponse,
     CorrelationsResponse,
+    CryptoOriginResponse,
+    CryptoTraceFindingResponse,
+    CryptoTraceResponse,
+    CryptoTraceSummaryResponse,
+    CryptoTransactionResponse,
+    CryptoWalletResponse,
     CustodyEntryResponse,
     EvidenceItemResponse,
     EvidenceResponse,
@@ -51,7 +57,7 @@ from .schemas import (
 )
 
 if TYPE_CHECKING:
-    from .service import EntityHit, EvidenceHit, FindingHit, SearchResult
+    from .service import CryptoTraceData, EntityHit, EvidenceHit, FindingHit, SearchResult
 
 _SUGGESTIONS_NOTICE = (
     "AI-GENERATED and UNVERIFIED — advisory leads awaiting human review. NOT EVIDENCE. "
@@ -205,6 +211,85 @@ def suggestions(data: CaseData) -> SuggestionsResponse:
         for s in data.ai_suggestions
     ]
     return SuggestionsResponse(case_id=data.case.case_id, notice=_SUGGESTIONS_NOTICE, items=items)
+
+
+# -- crypto funds-flow trace ------------------------------------------------
+
+
+def crypto_trace(data: CryptoTraceData) -> CryptoTraceResponse:
+    """Shape the stored crypto trace: origin + wallets + transactions + summary + findings (R4).
+
+    Everything is probabilistic — confidence per wallet/transaction is surfaced so the view can show
+    hop-decay — and an absent trace serializes as a clean ``present=False`` empty structure."""
+    origin = None
+    if data.origin is not None:
+        o = data.origin
+        origin = CryptoOriginResponse(
+            entity_id=o.entity_id,
+            value=o.value,
+            normalized_value=o.normalized_value,
+            chain=o.chain,
+            confidence=o.confidence,
+            sanction_provenance=o.sanction_provenance,
+            reference_evidence_id=o.reference_evidence_id,
+        )
+    return CryptoTraceResponse(
+        case_id=data.case_id,
+        present=data.present,
+        origin=origin,
+        summary=CryptoTraceSummaryResponse(
+            total_wallets=data.summary.total_wallets,
+            total_transactions=data.summary.total_transactions,
+            total_funded_edges=data.summary.total_funded_edges,
+            max_hop=data.summary.max_hop,
+            truncation_findings=data.summary.truncation_findings,
+            finding_count=data.summary.finding_count,
+        ),
+        wallets=[
+            CryptoWalletResponse(
+                entity_id=w.entity_id,
+                value=w.value,
+                normalized_value=w.normalized_value,
+                chain=w.chain,
+                hop=w.hop,
+                tier=w.tier,  # type: ignore[arg-type]
+                confidence=w.confidence,
+            )
+            for w in data.wallets
+        ],
+        transactions=[
+            CryptoTransactionResponse(
+                entity_id=t.entity_id,
+                txid=t.txid,
+                chain=t.chain,
+                amount=t.amount,
+                hop=t.hop,
+                source_addresses=list(t.source_addresses),
+                target_addresses=list(t.target_addresses),
+                timestamp=t.timestamp,
+                original_tz=t.original_tz,
+                tier=t.tier,  # type: ignore[arg-type]
+                confidence=t.confidence,
+            )
+            for t in data.transactions
+        ],
+        findings=[
+            CryptoTraceFindingResponse(
+                finding_id=f.finding_id,
+                module_id=f.module_id,
+                severity=f.severity,
+                title=f.title,
+                description=f.description,
+                confidence=f.confidence,
+                method_description=f.method_description,
+                limitations=f.limitations,
+                observed_at=f.observed_at,
+                observed_at_original_tz=f.observed_at_original_tz,
+                truncation=f.truncation,
+            )
+            for f in data.findings
+        ],
+    )
 
 
 # -- timeline ---------------------------------------------------------------

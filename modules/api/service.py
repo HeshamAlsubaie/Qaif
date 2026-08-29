@@ -19,7 +19,14 @@ from sqlalchemy.orm import InstrumentedAttribute, Session
 from core.audit.log import record_audit
 from core.cases.models import Case
 from core.contracts import tier_for_confidence
-from core.db.models import AiSuggestion, Entity, Evidence, Finding, ProbabilisticFinding
+from core.db.models import (
+    AiSuggestion,
+    Entity,
+    Evidence,
+    Finding,
+    ProbabilisticFinding,
+    Relationship,
+)
 from modules.correlation.timeline import (
     CorrelationTimelineModule,
     PostgresTimelineSource,
@@ -366,6 +373,269 @@ def search_cases(
         findings_confirmed=findings_confirmed,
         findings_probabilistic=findings_probabilistic,
         truncated=truncated,
+    )
+
+
+# -- crypto funds-flow trace (case read, SELECT-only) -----------------------
+
+# The trace's producing module and the reference evidence type it is anchored to. Trace entities
+# carry a per-hop ``distance_hops`` attribute; a crypto Wallet WITHOUT one (e.g. a standalone wallet
+# seeded by another path) is not part of a trace and is excluded.
+_CRYPTO_MODULE = "analysis.crypto"
+_CRYPTO_REFERENCE_TYPE = "crypto-reference"
+_HOP_ATTR = "distance_hops"
+
+# Substrings that mark a finding as a "fan-out was capped here" truncation disclosure (breadth
+# truncation or Etherscan page-cap), as opposed to the single trace-summary finding.
+_TRUNCATION_MARKERS = ("truncation", "capped", "not exhaustive", "incomplete")
+
+
+@dataclass(frozen=True)
+class CryptoOrigin:
+    entity_id: int
+    value: str
+    normalized_value: str
+    chain: str | None
+    confidence: float | None
+    tier: str
+    sanction_provenance: str | None
+    reference_evidence_id: int | None
+
+
+@dataclass(frozen=True)
+class CryptoWallet:
+    entity_id: int
+    value: str
+    normalized_value: str
+    chain: str | None
+    hop: int
+    confidence: float | None
+    tier: str
+
+
+@dataclass(frozen=True)
+class CryptoTransaction:
+    entity_id: int
+    txid: str
+    chain: str | None
+    amount: str | None
+    hop: int
+    source_addresses: tuple[str, ...]
+    target_addresses: tuple[str, ...]
+    timestamp: datetime
+    original_tz: str
+    confidence: float | None
+    tier: str
+
+
+@dataclass(frozen=True)
+class CryptoTraceFinding:
+    finding_id: int
+    module_id: str
+    severity: str
+    title: str
+    description: str
+    confidence: float | None
+    method_description: str | None
+    limitations: str | None
+    observed_at: datetime
+    observed_at_original_tz: str
+    truncation: bool
+
+
+@dataclass(frozen=True)
+class CryptoTraceSummary:
+    total_wallets: int
+    total_transactions: int
+    total_funded_edges: int
+    max_hop: int
+    truncation_findings: int
+    finding_count: int
+
+
+@dataclass(frozen=True)
+class CryptoTraceData:
+    """A case's stored crypto trace, shaped (origin + wallets + transactions + summary + findings).
+
+    ``present`` is ``False`` for a case with no stored trace — the read returns a clean empty
+    structure (zeroed summary, no origin), never an error."""
+
+    case_id: int
+    present: bool
+    origin: CryptoOrigin | None
+    wallets: tuple[CryptoWallet, ...]
+    transactions: tuple[CryptoTransaction, ...]
+    findings: tuple[CryptoTraceFinding, ...]
+    summary: CryptoTraceSummary
+
+
+def _hop_of(entity: Entity) -> int:
+    """The entity's hop distance from the origin, read from its ``distance_hops`` attribute."""
+    raw = (entity.attributes or {}).get(_HOP_ATTR)
+    return int(raw) if isinstance(raw, int) else 0
+
+
+def _str_list(value: object) -> tuple[str, ...]:
+    """A JSONB address list → a tuple of strings (defensive against a non-list attribute)."""
+    if isinstance(value, list):
+        return tuple(str(item) for item in value)
+    return ()
+
+
+def _is_truncation_finding(title: str, description: str) -> bool:
+    """True iff the finding is a fan-out truncation/cap disclosure (not the trace summary)."""
+    haystack = f"{title}\n{description}".lower()
+    return any(marker in haystack for marker in _TRUNCATION_MARKERS)
+
+
+def read_crypto_trace(session: Session, case_id: int) -> CryptoTraceData:
+    """Read the case's stored crypto funds-flow trace, structured for a legible view (SELECT-only).
+
+    Raises :class:`CaseNotFoundError` for a missing case (a 404, like every other case read). For an
+    existing case with NO crypto trace, returns ``present=False`` with a zeroed summary — an honest
+    empty structure, never a 500. The whole trace is probabilistic (R4); every wallet/transaction
+    carries its per-hop confidence so the view can show decay, and timestamps keep their UTC +
+    original-tz companion (R8).
+
+    Reads are case-scoped and the crypto trace is isolated by producing module + the per-hop
+    ``distance_hops`` marker, so a wallet seeded by another path (no hop) never leaks in.
+    """
+    _ensure_case(session, case_id)
+
+    entities = list(session.scalars(select(Entity).where(Entity.case_id == case_id)).all())
+    trace_entities = [
+        e
+        for e in entities
+        if e.source_module == _CRYPTO_MODULE and _HOP_ATTR in (e.attributes or {})
+    ]
+    wallet_rows = [e for e in trace_entities if e.entity_type == "Wallet"]
+    tx_rows = [e for e in trace_entities if e.entity_type == "Transaction"]
+
+    if not wallet_rows and not tx_rows:
+        return CryptoTraceData(
+            case_id=case_id,
+            present=False,
+            origin=None,
+            wallets=(),
+            transactions=(),
+            findings=(),
+            summary=CryptoTraceSummary(0, 0, 0, 0, 0, 0),
+        )
+
+    funded_rows = [
+        r
+        for r in session.scalars(select(Relationship).where(Relationship.case_id == case_id)).all()
+        if r.rel_type == "FUNDED" and r.source_module == _CRYPTO_MODULE
+    ]
+
+    evidence_by_id = {
+        ev.id: ev
+        for ev in session.scalars(select(Evidence).where(Evidence.case_id == case_id)).all()
+    }
+
+    finding_rows = [
+        f
+        for f in session.scalars(
+            select(ProbabilisticFinding).where(ProbabilisticFinding.case_id == case_id)
+        ).all()
+        if f.module_id == _CRYPTO_MODULE
+    ]
+
+    wallets = tuple(
+        CryptoWallet(
+            entity_id=e.id,
+            value=e.value,
+            normalized_value=e.normalized_value,
+            chain=(e.attributes or {}).get("chain"),
+            hop=_hop_of(e),
+            confidence=e.confidence,
+            tier=tier_for_confidence(e.confidence),
+        )
+        # Rank by hop (origin first), then by confidence so the view can tier the fan-out.
+        for e in sorted(wallet_rows, key=lambda e: (_hop_of(e), -(e.confidence or 0.0), e.id))
+    )
+
+    transactions = tuple(
+        CryptoTransaction(
+            entity_id=e.id,
+            txid=e.value,
+            chain=(e.attributes or {}).get("chain"),
+            amount=(e.attributes or {}).get("amount"),
+            hop=_hop_of(e),
+            source_addresses=_str_list((e.attributes or {}).get("input_addresses")),
+            target_addresses=_str_list((e.attributes or {}).get("output_addresses")),
+            timestamp=e.first_seen,
+            original_tz=e.first_seen_original_tz,
+            confidence=e.confidence,
+            tier=tier_for_confidence(e.confidence),
+        )
+        for e in sorted(tx_rows, key=lambda e: (_hop_of(e), e.first_seen, e.id))
+    )
+
+    findings = tuple(
+        CryptoTraceFinding(
+            finding_id=f.id,
+            module_id=f.module_id,
+            severity=f.severity,
+            title=f.title,
+            description=f.description,
+            confidence=f.confidence,
+            method_description=f.method_description,
+            limitations=f.limitations,
+            observed_at=f.observed_at,
+            observed_at_original_tz=f.observed_at_original_tz,
+            truncation=_is_truncation_finding(f.title, f.description),
+        )
+        # Summary first (truncation=False), then the truncation notes, each in id order.
+        for f in sorted(
+            finding_rows, key=lambda f: (_is_truncation_finding(f.title, f.description), f.id)
+        )
+    )
+
+    # The reference the FUNDED edges cite carries the sanction provenance (R2/R9); fall back to a
+    # crypto-reference evidence row if there are no edges (a zero-hop trace).
+    ref_evidence = None
+    if funded_rows:
+        ref_evidence = evidence_by_id.get(funded_rows[0].evidence_id)
+    if ref_evidence is None:
+        ref_evidence = next(
+            (ev for ev in evidence_by_id.values() if ev.evidence_type == _CRYPTO_REFERENCE_TYPE),
+            None,
+        )
+
+    origin_row = min(wallet_rows, key=_hop_of) if wallet_rows else None
+    origin = None
+    if origin_row is not None:
+        origin = CryptoOrigin(
+            entity_id=origin_row.id,
+            value=origin_row.value,
+            normalized_value=origin_row.normalized_value,
+            chain=(origin_row.attributes or {}).get("chain"),
+            confidence=origin_row.confidence,
+            tier=tier_for_confidence(origin_row.confidence),
+            sanction_provenance=ref_evidence.source_description if ref_evidence else None,
+            reference_evidence_id=ref_evidence.id if ref_evidence else None,
+        )
+
+    max_hop = max((w.hop for w in wallets), default=0)
+    max_hop = max(max_hop, max((t.hop for t in transactions), default=0))
+    truncation_findings = sum(1 for f in findings if f.truncation)
+
+    return CryptoTraceData(
+        case_id=case_id,
+        present=True,
+        origin=origin,
+        wallets=wallets,
+        transactions=transactions,
+        findings=findings,
+        summary=CryptoTraceSummary(
+            total_wallets=len(wallets),
+            total_transactions=len(transactions),
+            total_funded_edges=len(funded_rows),
+            max_hop=max_hop,
+            truncation_findings=truncation_findings,
+            finding_count=len(findings),
+        ),
     )
 
 

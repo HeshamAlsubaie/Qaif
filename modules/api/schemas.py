@@ -327,6 +327,106 @@ class LookupResponse(_Model):
     results: list[LookupSourceResult] = Field(default_factory=list)
 
 
+# -- crypto funds-flow trace (case read; always probabilistic — R4) ---------
+
+
+class CryptoOriginResponse(_Model):
+    """The seed/OFAC wallet the trace started from, with its sanction provenance.
+
+    Always probabilistic (a trace is an indicator, never confirmed — R4). ``confidence`` is the
+    hop-0 wallet's own score; ``sanction_provenance`` and ``reference_evidence_id`` come from the
+    crypto-reference Evidence the FUNDED edges cite (R2/R9 provenance)."""
+
+    entity_id: int
+    value: str
+    normalized_value: str
+    chain: str | None
+    tier: Literal["probabilistic"] = "probabilistic"
+    confidence: float | None
+    sanction_provenance: str | None
+    reference_evidence_id: int | None
+
+
+class CryptoWalletResponse(_Model):
+    """A traced address. ``hop`` is its distance from the origin and ``confidence`` decays with it,
+    so the view can rank/tier by hop (R4)."""
+
+    entity_id: int
+    value: str
+    normalized_value: str
+    chain: str | None
+    hop: int
+    tier: Tier
+    confidence: float | None
+
+
+class CryptoTransactionResponse(_Model):
+    """One on-chain funding transaction (a FUNDED hop): who paid whom, how much, when, how far out.
+
+    ``source_addresses``/``target_addresses`` are the tx's input/output legs so the view can draw
+    the flow; ``amount`` is a decimal string in the asset's units; ``timestamp`` is UTC with its
+    ``original_tz`` companion (R8). Probabilistic, confidence per hop (R4)."""
+
+    entity_id: int
+    txid: str
+    chain: str | None
+    amount: str | None
+    hop: int
+    source_addresses: list[str]
+    target_addresses: list[str]
+    timestamp: datetime
+    original_tz: str
+    tier: Tier
+    confidence: float | None
+
+
+class CryptoTraceFindingResponse(_Model):
+    """A trace finding — the trace summary or a breadth/page truncation note. ``truncation`` flags
+    the honest "fan-out was capped here" disclosures so the view can count and surface them."""
+
+    finding_id: int
+    module_id: str
+    severity: str
+    title: str
+    description: str
+    tier: Literal["probabilistic"] = "probabilistic"
+    confidence: float | None
+    method_description: str | None
+    limitations: str | None
+    observed_at: datetime
+    observed_at_original_tz: str
+    truncation: bool
+
+
+class CryptoTraceSummaryResponse(_Model):
+    """Aggregates so the view can headline "→ N addresses across M hops, K branches truncated"
+    instead of rendering a hairball of every node."""
+
+    total_wallets: int
+    total_transactions: int
+    total_funded_edges: int
+    max_hop: int
+    truncation_findings: int
+    finding_count: int
+
+
+class CryptoTraceResponse(_Model):
+    """A case's stored crypto funds-flow trace, shaped for a legible view of a DENSE trace.
+
+    ``present`` is ``False`` for a case with no stored trace (a clean empty structure, never a 500).
+    The whole payload is probabilistic (R4): it is a funds-flow reconstruction, an indicator — not
+    confirmed evidence and not a determination that any address belongs to a person or service."""
+
+    case_id: int
+    present: bool
+    tier: Literal["probabilistic"] = "probabilistic"
+    origin: CryptoOriginResponse | None
+    summary: CryptoTraceSummaryResponse
+    wallets: list[CryptoWalletResponse]
+    transactions: list[CryptoTransactionResponse]
+    findings: list[CryptoTraceFindingResponse]
+
+
 # -- case search (cross-case, SELECT-only read) -----------------------------
 
 

@@ -1,4 +1,4 @@
-"""HTTP routes: SELECT-only reads (nine case reads + cross-case ``/search``), one marked read-only
+"""HTTP routes: SELECT-only reads (ten case reads + cross-case ``/search``), one marked read-only
 external query (``/lookup``), and the ONE audited write (R6 suggestion review).
 
 Handlers are deliberately thin — they resolve dependencies, call the service layer, and serialize.
@@ -28,6 +28,7 @@ from .inventory import READ_ONLY_QUERY_EXTRA
 from .schemas import (
     CaseSummaryResponse,
     CorrelationsResponse,
+    CryptoTraceResponse,
     EvidenceResponse,
     FindingsResponse,
     GraphResponse,
@@ -129,6 +130,24 @@ def get_findings(
 ) -> FindingsResponse:
     """Findings SEPARATED by tier: confirmed vs probabilistic in distinct lists (R4)."""
     return serialize.findings(service.read_case_data(session, case_id))
+
+
+@router.get("/cases/{case_id}/crypto", response_model=CryptoTraceResponse, tags=["case"])
+def get_crypto_trace(
+    case_id: int, session: Session = Depends(read_session_dependency)
+) -> CryptoTraceResponse:
+    """The case's stored crypto funds-flow trace, shaped for a legible view of a DENSE trace.
+
+    Origin (OFAC seed wallet + sanction provenance), traced wallets (each with hop distance +
+    confidence so the view can rank/tier), the FUNDED transactions (source→target, amount, txid,
+    UTC + tz, hop), aggregate counts (so the view headlines "→ N addresses across M hops, K branches
+    truncated" instead of a hairball), and the findings (trace summary + truncation notes). All
+    probabilistic (R4). A case with no stored trace returns a clean empty structure, never a 500.
+
+    A GET read — SELECT-only, writes nothing, and (verb-classified by ``inventory``) does not count
+    toward the single-write-route budget, so the API still has EXACTLY ONE write (the R6 review).
+    """
+    return serialize.crypto_trace(service.read_crypto_trace(session, case_id))
 
 
 @router.get("/cases/{case_id}/correlations", response_model=CorrelationsResponse, tags=["case"])
