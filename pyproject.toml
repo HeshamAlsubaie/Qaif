@@ -25,6 +25,7 @@ dependencies = [
     "psycopg[binary]>=3.2",  # PostgreSQL driver for SQLAlchemy 2 / Alembic (psycopg3)
     "pyyaml>=6.0",  # Sigma-rule parsing (modules.ingestion.cti)
     "uvicorn>=0.30",  # ASGI server for the Layer-6 API (scripts.serve_api / make serve-api)
+    "python-multipart>=0.0.9",  # multipart/form-data parsing for the public sandbox file-submit route
 ]
 
 [project.optional-dependencies]
@@ -144,6 +145,7 @@ extend-immutable-calls = [
     "fastapi.Query",
     "fastapi.Path",
     "fastapi.Body",
+    "fastapi.File",
 ]
 
 [tool.ruff.format]

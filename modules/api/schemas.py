@@ -794,3 +794,31 @@ class WazuhAlertsResponse(_Model):
     count: int
     detail: str | None = None
     alerts: list[WazuhAlert] = Field(default_factory=list)
+
+
+# -- sandbox public free-analysis (NO case, NO custody, NOT evidence) --------
+# The landing "drop a file for analysis" path: an arbitrary file submitted to Triage for intel,
+# OUTSIDE any case. This is a DIFFERENT act from case-evidence ingest (which refuses by default,
+# R9). It creates no case, no custody, and no evidence — a public submission can never be
+# laundered into evidence through here.
+
+
+class SandboxSubmitResponse(_Model):
+    """The acknowledgement for a public file submission: the Triage ``sample_id`` to poll with, and
+    an initial ``status``. Nothing here is QAIF evidence — it is a public, no-custody triage of an
+    arbitrary file. ``status`` is ``pending`` (accepted and queued for analysis); the caller then
+    polls ``GET /sandbox/report/{sample_id}`` for the real Triage status/report."""
+
+    sample_id: str
+    status: str
+
+
+class SandboxReportResponse(_Model):
+    """A poll of a public submission. ``status`` is whatever Triage reports (``pending`` /
+    ``running`` / ``reported`` / ``failed`` / …). ``report`` is the full ``overview.json`` (score,
+    signatures, behaviour) ONCE the sample is ``reported``; while still running it is ``None``. This
+    is public intel, not evidence and not under custody."""
+
+    sample_id: str
+    status: str
+    report: dict[str, Any] | None = None

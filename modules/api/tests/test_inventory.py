@@ -45,13 +45,15 @@ def test_every_other_route_is_a_read() -> None:
     app = _app()
     reads = [r for r in route_inventory(app) if not r.state_changing]
     assert reads, "there are read routes"
-    # Reads are GET, EXCEPT the outbound IOC lookup: a POST that mutates no QAIF state and so is
-    # explicitly classified read-only-query, not a write.
+    # Reads are GET, EXCEPT two outbound POSTs that mutate no QAIF state and are so explicitly
+    # classified read-only-query, not writes: the IOC lookup (/lookup) and the PUBLIC sandbox
+    # file-submit (/sandbox/submit). Both reach an EXTERNAL service, writing no case/custody/DB row.
+    read_only_query_posts = {"/lookup", "/sandbox/submit"}
     for r in reads:
         if r.methods == ("GET",):
             assert r.read_only_query is False
         else:
-            assert r.path == "/lookup"
+            assert r.path in read_only_query_posts
             assert r.methods == ("POST",)
             assert r.read_only_query is True
     # The documented reads (health + 8 case resources + cross-case /search + /match) are present.

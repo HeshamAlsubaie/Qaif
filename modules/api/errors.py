@@ -69,3 +69,27 @@ class ForbiddenRoleError(ApiError):
 
 class ReadOnlyViolationError(ApiError):
     """A session on the read path attempted to flush a write — a bug the guard refuses (R5)."""
+
+
+class SandboxRefusedError(ApiError):
+    """The Triage submit gate refused a PUBLIC sandbox submission (→ 403).
+
+    Surfaced honestly, never forced: the public landing path opts into public analysis by passing
+    ``allow_public_exposure=True`` through the client's OWN ``_decide`` gate, but if that gate still
+    refuses (e.g. a private-only deployment, or a future policy), the refusal is reported as-is.
+    This is the client's consent decision, not a QAIF bug — so it is a clean 403, never a 500."""
+
+
+class SandboxUnavailableError(ApiError):
+    """The Triage sandbox is unreachable, unconfigured, or errored (→ 502).
+
+    The public sandbox path depends on an EXTERNAL service (Triage). When it is down, not
+    configured, rate-limited, or rejects auth, that is an upstream-dependency failure — a clean 502
+    Bad Gateway with an honest (key-redacted) detail, never a leaking 500."""
+
+
+class SandboxSampleNotFoundError(ApiError):
+    """No Triage sample exists for the polled id (→ 404).
+
+    Distinct from :class:`SandboxUnavailableError`: the sandbox answered, and the answer is that
+    this sample id is unknown — a clean 404, not an upstream failure."""

@@ -10,13 +10,22 @@ are mapped to clean status codes by the app's exception handlers, so no handler 
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, File, Header, Query, UploadFile
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
+from modules.ingestion.sandbox import (
+    PublicExposureRefused,
+    ReportNotAvailableError,
+    SampleNotFoundError,
+    TriageClient,
+    TriageConfig,
+    TriageError,
+)
 from modules.ingestion.wazuh import WazuhConfig, WazuhModule
 from modules.lookup.dispatcher import IocLookupDispatcher
 
@@ -30,6 +39,9 @@ from .errors import (
     ForbiddenRoleError,
     OpenerRequiredError,
     PromoterRequiredError,
+    SandboxRefusedError,
+    SandboxSampleNotFoundError,
+    SandboxUnavailableError,
 )
 from .inventory import READ_ONLY_QUERY_EXTRA
 from .schemas import (
@@ -53,12 +65,55 @@ from .schemas import (
     PromoteResponse,
     ReviewRequest,
     ReviewResponse,
+    SandboxReportResponse,
+    SandboxSubmitResponse,
     SearchResponse,
     SuggestionsResponse,
     TimelineResponse,
     WazuhAlert,
     WazuhAlertsResponse,
 )
+
+# The Triage status that means "analysis complete, a report exists" (triage sample_statuses). The
+# public report route fetches the overview.json only once a sample reaches this status.
+_STATUS_REPORTED = "reported"
+# The ack status returned right after a successful submit: the sample was accepted and is queued for
+# analysis. The caller then polls the report route for Triage's real, evolving status.
+_SANDBOX_SUBMITTED_STATUS = "pending"
+
+# Audit stream for the PUBLIC sandbox path (R10). This path touches NO case DB, so its external
+# public actions are recorded to the application audit log — not the case audit table, which is
+# reserved for case/custody state changes.
+_SANDBOX_AUDIT_LOG = logging.getLogger("qaif.sandbox.audit")
+
+
+class _LoggingAuditSink:
+    """R10 audit sink for the PUBLIC, no-custody sandbox path.
+
+    The Triage client refuses to submit at all without an audit sink (auditing is not optional). On
+    the public landing path there is no case/DB transaction to attach a case-audit row to, so every
+    submit — allowed or refused — is recorded to the application audit log stream instead. It
+    records only what the client passes (actor/action/target/decision details); it writes NOTHING
+    to any database, so it cannot create case, custody, or evidence state.
+    """
+
+    def record(
+        self,
+        *,
+        actor: str,
+        action: str,
+        target: str,
+        case_id: int | None = None,
+        details: str | None = None,
+    ) -> None:
+        _SANDBOX_AUDIT_LOG.info(
+            "sandbox audit: actor=%s action=%s target=%s case_id=%s details=%s",
+            actor,
+            action,
+            target,
+            case_id,
+            details,
+        )
 
 
 def get_config(request: Request) -> ApiConfig:
@@ -102,6 +157,23 @@ def get_wazuh_module(request: Request) -> WazuhModule:
         module = WazuhModule(WazuhConfig.from_env())
         request.app.state.wazuh_module = module
     return module
+
+
+def get_sandbox_client(request: Request) -> TriageClient:
+    """The Triage client for the PUBLIC free-analysis path, held on ``app.state``.
+
+    Tests inject one (via ``create_app(sandbox_client=...)``). In a real deployment none is
+    injected, so the first ``/sandbox/*`` request lazily builds one from the environment
+    (:meth:`TriageConfig.from_env`, R7 base URL + key) and caches it on ``app.state``. It is wired
+    with a logging audit sink (:class:`_LoggingAuditSink`) so every public submit is recorded (R10)
+    without touching the case DB. The client owns NO database, case, or custody state — it only
+    reaches OUTBOUND to Triage; a public submission can never become QAIF evidence through it.
+    """
+    client: TriageClient | None = request.app.state.sandbox_client
+    if client is None:
+        client = TriageClient(TriageConfig.from_env(), audit=_LoggingAuditSink())
+        request.app.state.sandbox_client = client
+    return client
 
 
 def _resolve_approver(request_approver: str | None, config: ApiConfig) -> str:
@@ -703,3 +775,85 @@ def get_wazuh_alerts(
         detail=feed.detail,
         alerts=[WazuhAlert.model_validate(alert) for alert in feed.alerts],
     )
+
+
+@router.post(
+    "/sandbox/submit",
+    response_model=SandboxSubmitResponse,
+    tags=["sandbox"],
+    # NOT a case write. This POST creates NO case, custody, or QAIF database row — it forwards an
+    # arbitrary file to the EXTERNAL Triage sandbox for public analysis (like ``POST /lookup``
+    # reaches outbound). The marker reclassifies it as a read/query for the single-write-route guard
+    # (see modules.api.inventory), so the case write routes stay EXACTLY four.
+    openapi_extra={READ_ONLY_QUERY_EXTRA: True},
+)
+async def sandbox_submit(
+    file: UploadFile = File(...),
+    client: TriageClient = Depends(get_sandbox_client),
+) -> SandboxSubmitResponse:
+    """PUBLIC free-analysis: drop an arbitrary file for Triage analysis — NO case, NO custody, NOT
+    evidence.
+
+    This is the landing "drop a file for analysis" path, a DIFFERENT act from case-evidence ingest
+    (which refuses by default, R9). It knowingly opts into PUBLIC analysis by passing
+    ``allow_public_exposure=True`` — but THROUGH the client's own ``_decide`` gate, never around it,
+    so the gate stays the single source of truth for the refuse/allow decision. ``sensitive=False``
+    because this is an arbitrary landing file, not case-derived evidence. The submit is recorded to
+    the audit log by the client (R10, an external public action).
+
+    It creates no case, no custody, and no evidence, and touches none of the case machinery — a
+    public submission can NEVER be laundered into evidence through this route. Returns ``sample_id``
+    + an initial ``status`` so the UI can poll ``GET /sandbox/report/{sample_id}``.
+
+    Degrades cleanly: if the client's consent gate REFUSES the submission, that is surfaced honestly
+    as a 403 (never forced); if Triage is unreachable/unconfigured/errors, that is a clean 502 — a
+    public submission failure is never a 500 crash.
+    """
+    contents = await file.read()
+    filename = (file.filename or "").strip() or "upload.bin"
+    try:
+        sample_id = client.submit(
+            contents,
+            filename=filename,
+            allow_public_exposure=True,  # the landing path knowingly opts into public analysis...
+            sensitive=False,  # ...on an arbitrary, non-case file (never case-derived evidence)
+        )
+    except PublicExposureRefused as exc:
+        # The client's consent gate refused — surface it, do not force it.
+        raise SandboxRefusedError(str(exc)) from exc
+    except TriageError as exc:
+        # Unreachable / unconfigured / auth / rate-limited — a clean upstream failure, not a 500.
+        raise SandboxUnavailableError(str(exc)) from exc
+    return SandboxSubmitResponse(sample_id=sample_id, status=_SANDBOX_SUBMITTED_STATUS)
+
+
+@router.get("/sandbox/report/{sample_id}", response_model=SandboxReportResponse, tags=["sandbox"])
+def sandbox_report(
+    sample_id: str,
+    client: TriageClient = Depends(get_sandbox_client),
+) -> SandboxReportResponse:
+    """PUBLIC free-analysis poll: the Triage status, and the full report once ready — READ-ONLY.
+
+    Polls the sample's current status (``pending`` / ``running`` / ``reported`` / ``failed`` / …).
+    Once ``reported`` it returns the full ``overview.json`` report (score, signatures, behaviour);
+    while still running ``report`` is ``None``. This is public intel about an arbitrary file — NOT
+    evidence and NOT under custody; it writes NOTHING to QAIF.
+
+    Degrades cleanly: an unknown sample id is a 404; an unreachable/errored sandbox is a 502 — never
+    a 500. A benign race where the sample flips to ``reported`` but the overview is momentarily not
+    retrievable is treated as still-running (``report`` stays ``None``), never a crash.
+    """
+    try:
+        status = client.poll(sample_id)
+        report: dict[str, Any] | None = None
+        if status == _STATUS_REPORTED:
+            try:
+                report = client.report(sample_id)
+            except ReportNotAvailableError:
+                # Reported-but-overview-not-yet-retrievable race: treat as still pending, not error.
+                report = None
+    except SampleNotFoundError as exc:
+        raise SandboxSampleNotFoundError(str(exc)) from exc
+    except TriageError as exc:
+        raise SandboxUnavailableError(str(exc)) from exc
+    return SandboxReportResponse(sample_id=sample_id, status=status, report=report)
