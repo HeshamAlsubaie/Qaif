@@ -735,3 +735,62 @@ class OpenCaseResponse(_Model):
     opened_at: datetime
     reason: str
     custody_origin: OpenCaseCustodyOrigin
+
+
+# -- Wazuh alert feed (READ-ONLY; GET /wazuh/alerts) ------------------------
+# A Wazuh alert is a SIGNAL that launches investigation — NOT evidence, NOT custody. This is a
+# read-only feed (like /lookup): it queries the Wazuh Indexer and writes NOTHING to QAIF.
+
+
+class WazuhRule(_Model):
+    """The Wazuh rule that fired: its id, severity ``level``, description, and groups."""
+
+    id: str
+    level: int | None
+    description: str
+    groups: list[str] = Field(default_factory=list)
+
+
+class WazuhAgent(_Model):
+    """The Wazuh agent (monitored host) the alert came from."""
+
+    id: str
+    name: str
+
+
+class WazuhIndicator(_Model):
+    """An indicator extracted from the alert (via ``detect.py``) — hand-off to the search engine.
+
+    ``type`` is ``detect.py``'s verdict (ip / domain / url / file_hash / …); ``value`` is normalized
+    the SAME way the search/match engine normalizes, so it can be researched directly."""
+
+    value: str
+    type: str
+
+
+class WazuhAlert(_Model):
+    """One normalized Wazuh alert. R8: ``normalized_utc`` is the ``@timestamp`` in UTC (trailing
+    ``Z``); ``original_timestamp`` keeps the alert's original-offset time verbatim. Nothing here is
+    QAIF evidence — it is a signal, reproduced for the UI to triage and research."""
+
+    id: str
+    index: str | None
+    rule: WazuhRule
+    agent: WazuhAgent
+    full_log: str
+    normalized_utc: str | None
+    original_timestamp: str | None
+    extracted_indicators: list[WazuhIndicator] = Field(default_factory=list)
+
+
+class WazuhAlertsResponse(_Model):
+    """The recent-alerts feed. ``status`` is ``ok`` / ``dormant`` (source not configured) /
+    ``unavailable`` (Indexer unreachable or auth failure) — a dormant/unavailable feed returns an
+    EMPTY ``alerts`` list and a clean 200, never a 500 (the UI shows "Wazuh source unavailable").
+    ``count`` is ``len(alerts)``; ``detail`` is a short note for the non-ok states."""
+
+    status: Literal["ok", "dormant", "unavailable"]
+    configured: bool
+    count: int
+    detail: str | None = None
+    alerts: list[WazuhAlert] = Field(default_factory=list)

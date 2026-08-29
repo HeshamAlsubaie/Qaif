@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from core.db.session import engine_from_url, session_factory
+from modules.ingestion.wazuh import WazuhModule
 from modules.lookup.dispatcher import IocLookupDispatcher
 
 from .config import ApiConfig
@@ -78,6 +79,7 @@ def create_app(
     write_session_factory: object | None = None,
     correlation_source: CorrelationSource | None = None,
     lookup_dispatcher: IocLookupDispatcher | None = None,
+    wazuh_module: WazuhModule | None = None,
 ) -> FastAPI:
     """Build the ASGI app. Injected factories/source override those derived from ``config``.
 
@@ -89,6 +91,10 @@ def create_app(
     ``lookup_dispatcher`` is the case-independent IOC lookup engine for ``POST /lookup``. Tests
     inject one; when ``None``, it is built lazily from the environment on first use (that path does
     OUTBOUND I/O and never touches QAIF state).
+
+    ``wazuh_module`` is the READ-ONLY Wazuh alert feed for ``GET /wazuh/alerts``. Tests inject one;
+    when ``None``, it is built lazily from the environment on first use. It only READS alerts from
+    the Wazuh Indexer (never writes to Wazuh) and touches no QAIF case/custody/database state.
     """
     config = config or ApiConfig.from_env()
 
@@ -102,6 +108,7 @@ def create_app(
     )
     app.state.correlation_source = correlation_source or NullCorrelationSource()
     app.state.lookup_dispatcher = lookup_dispatcher
+    app.state.wazuh_module = wazuh_module
 
     if config.cors_origins:
         app.add_middleware(

@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
+from modules.ingestion.wazuh import WazuhConfig, WazuhModule
 from modules.lookup.dispatcher import IocLookupDispatcher
 
 from . import serialize, service
@@ -55,6 +56,8 @@ from .schemas import (
     SearchResponse,
     SuggestionsResponse,
     TimelineResponse,
+    WazuhAlert,
+    WazuhAlertsResponse,
 )
 
 
@@ -83,6 +86,22 @@ def get_lookup_dispatcher(request: Request) -> IocLookupDispatcher:
         dispatcher = IocLookupDispatcher.from_env()
         request.app.state.lookup_dispatcher = dispatcher
     return dispatcher
+
+
+def get_wazuh_module(request: Request) -> WazuhModule:
+    """The read-only Wazuh alert feed, held on ``app.state``.
+
+    Tests inject one (via ``create_app(wazuh_module=...)``). In a real deployment none is injected,
+    so the first ``/wazuh/alerts`` request lazily builds one from the environment
+    (:meth:`WazuhConfig.from_env`, R7) and caches it on ``app.state``. The module owns NO database,
+    case, or custody state — it only READS alerts FROM the Wazuh Indexer (never writes to Wazuh) and
+    degrades to a dormant/unavailable feed when the source is unconfigured/unreachable.
+    """
+    module: WazuhModule | None = request.app.state.wazuh_module
+    if module is None:
+        module = WazuhModule(WazuhConfig.from_env())
+        request.app.state.wazuh_module = module
+    return module
 
 
 def _resolve_approver(request_approver: str | None, config: ApiConfig) -> str:
@@ -638,3 +657,49 @@ def match_indicator(
     ``match_count`` 0 — a clean 200, never a 500.
     """
     return serialize.match(service.match_indicator(session, indicator))
+
+
+@router.get("/wazuh/alerts", response_model=WazuhAlertsResponse, tags=["wazuh"])
+def get_wazuh_alerts(
+    limit: int = Query(default=50, ge=1, le=200, description="Max recent alerts (newest first)."),
+    min_level: int | None = Query(
+        default=None, ge=0, le=15, description="Only alerts with rule.level >= this severity."
+    ),
+    agent: str | None = Query(
+        default=None, max_length=256, description="Narrow to one agent (id or name)."
+    ),
+    since: datetime | None = Query(
+        default=None, description="Only alerts at/after this UTC instant (@timestamp)."
+    ),
+    until: datetime | None = Query(
+        default=None, description="Only alerts at/before this UTC instant (@timestamp)."
+    ),
+    module: WazuhModule = Depends(get_wazuh_module),
+) -> WazuhAlertsResponse:
+    """READ-ONLY Wazuh alert feed — recent alerts, newest first, that LAUNCH investigation.
+
+    Wazuh is an alert SOURCE only: QAIF reads FROM the Indexer and NEVER writes to it. An alert is a
+    SIGNAL, not evidence and not custody — acting on one means explicitly opening a case / adding
+    findings via the EXISTING write routes. So this is a pure read (like ``/lookup``): no
+    write-session, no role gate (both roles may read this free intel), and it is NOT a write route
+    (the guard stays at four). Stale historical indices (``2025.*``) are excluded at the source so
+    old test data can never pollute a live feed.
+
+    Optional filters give a usable landing feed without a full query DSL: ``min_level`` (severity
+    floor), ``agent`` (id or name), and a ``since``/``until`` UTC window. Each alert carries R8
+    timestamps (UTC + original offset) and any indicators ``detect.py`` extracted, ready to hand to
+    the search engine.
+
+    Degrades cleanly: if the Wazuh box is off or the source is unconfigured, the response is a clean
+    ``status: "unavailable"`` / ``"dormant"`` with an EMPTY ``alerts`` list — never a 500.
+    """
+    feed = module.fetch_recent(
+        limit=limit, min_level=min_level, agent=agent, since=since, until=until
+    )
+    return WazuhAlertsResponse(
+        status=feed.status,  # type: ignore[arg-type]
+        configured=feed.configured,
+        count=len(feed.alerts),
+        detail=feed.detail,
+        alerts=[WazuhAlert.model_validate(alert) for alert in feed.alerts],
+    )
