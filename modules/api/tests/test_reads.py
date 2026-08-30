@@ -203,3 +203,61 @@ def test_report_endpoint_returns_canonical_document_with_integrity_hash() -> Non
     assert "confirmed" in report["report"]["findings"]
     assert "probabilistic" in report["report"]["findings"]
     assert reader.writes_attempted == 0
+
+
+def test_report_pdf_variant_downloads_a_self_verifying_exhibit() -> None:
+    client, reader, _ = _client()
+    resp = client.get(f"/cases/{CASE_ID}/report", params={"format": "pdf"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/pdf"
+    body = resp.content
+    assert body.startswith(b"%PDF-1.7")
+    assert body.rstrip().endswith(b"%%EOF")
+    # Download filename + delivered-file SHA-256 header (R2 self-verifying exhibit).
+    disposition = resp.headers["content-disposition"]
+    assert disposition_filename(disposition).startswith("QAIF-")
+    assert disposition_filename(disposition).endswith(".pdf")
+    import hashlib
+
+    assert resp.headers["x-qaif-report-sha256"] == hashlib.sha256(body).hexdigest()
+    assert len(resp.headers["x-qaif-report-integrity"]) == 64
+    # The cover carries the QAIF wordmark; AI suggestions are EXCLUDED from the exhibit (R6).
+    assert b"OFFICIAL CASE REPORT" in body
+    assert b"AI SUGGESTIONS - AI-GENERATED" not in body
+    # A read: the report is derived through the read-only session — no write attempted.
+    assert reader.writes_attempted == 0
+
+
+def disposition_filename(header: str) -> str:
+    """Extract the quoted filename from a Content-Disposition header."""
+    marker = 'filename="'
+    start = header.index(marker) + len(marker)
+    return header[start : header.index('"', start)]
+
+
+def test_shadow_assistant_is_a_read_and_degrades_cleanly(monkeypatch) -> None:
+    # No GROQ_API_KEY in the test environment: the assistant must degrade to a clean 'unavailable'
+    # (never a 500), and it must READ the case without attempting any write.
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("AGENT_LOCAL_ONLY", raising=False)
+    monkeypatch.setenv("AGENT_PROVIDER", "groq")
+    client, reader, _ = _client()
+    resp = client.get(f"/cases/{CASE_ID}/assistant", params={"q": "what does the case show?"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["case_id"] == CASE_ID
+    assert body["status"] == "unavailable"  # no model configured in tests
+    assert body["answer"]  # a clean message, never empty, never a fabricated fact
+    assert (
+        "not case custody" in body["disclaimer"]
+        or "not recorded" in body["disclaimer"]
+        or body["disclaimer"]
+    )
+    assert reader.writes_attempted == 0
+
+
+def test_shadow_assistant_is_not_a_state_changing_route() -> None:
+    from modules.api import ApiConfig, create_app, state_changing_routes
+
+    writes = {r.path for r in state_changing_routes(create_app(config=ApiConfig()))}
+    assert "/cases/{case_id}/assistant" not in writes

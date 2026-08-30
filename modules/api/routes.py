@@ -10,6 +10,7 @@ are mapped to clean status codes by the app's exception handlers, so no handler 
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Header, Query, UploadFile
 from sqlalchemy.orm import Session
 from starlette.requests import Request
+from starlette.responses import Response
 
 from modules.ingestion.sandbox import (
     PublicExposureRefused,
@@ -48,6 +50,7 @@ from .schemas import (
     AddToCaseCustodyEntry,
     AddToCaseRequest,
     AddToCaseResponse,
+    AssistantResponse,
     CaseSummaryResponse,
     CorrelationsResponse,
     CryptoTraceResponse,
@@ -457,18 +460,91 @@ def get_suggestions(
     return serialize.suggestions(service.read_case_data(session, case_id))
 
 
-@router.get("/cases/{case_id}/report", tags=["case"])
+@router.get("/cases/{case_id}/assistant", response_model=AssistantResponse, tags=["case"])
+def get_assistant(
+    case_id: int,
+    q: str = Query(..., description="the investigator's question about this case"),
+    history: str | None = Query(
+        default=None, description="optional JSON array of prior {role, content} turns"
+    ),
+    session: Session = Depends(read_session_dependency),
+) -> AssistantResponse:
+    """The Shadow Assistant — a READ-ONLY, case-scoped advisory chat (a GET, NOT a write).
+
+    It READS the case (SELECT-only ``CaseReader``) and calls the wired LLM as an EXTERNAL READ to
+    answer the investigator's question. It writes NOTHING to the case, custody, or DB and calls NO
+    write route — so it is not one of the four intentional writes and the write inventory is
+    unchanged. It is deliberately OUTSIDE the R10 audit surface (like search / the board): a working
+    session, not case state. R4 is enforced in the system prompt (grounded fact vs inference).
+    OPSEC (R9): only a structural summary is sent to the model, and ``AGENT_LOCAL_ONLY`` keeps a
+    sensitive case on-machine. When the model is unconfigured/unreachable the answer degrades to a
+    clean ``status='unavailable'`` — never a 500, never a fabricated fact.
+    """
+    result = service.answer_assistant(session, case_id, question=q, history=history)
+    return AssistantResponse(
+        case_id=case_id,
+        status=result.status,
+        answer=result.answer,
+        provider=result.provider,
+        model=result.model,
+        grounded=result.grounded,
+        disclaimer=result.disclaimer,
+    )
+
+
+@router.get("/cases/{case_id}/report", tags=["case"], response_model=None)
 def get_report(
     case_id: int,
+    request: Request,
+    format: str | None = Query(default=None, description="'pdf' to download the PDF exhibit"),
     session: Session = Depends(read_session_dependency),
     source: CorrelationSource = Depends(get_correlation_source),
-) -> dict[str, Any]:
-    """The canonical 6.1 report (JSON), including its reproducible integrity hash. Read-only."""
-    return service.read_report(
-        session,
-        case_id,
-        correlation_source=source,
-        generated_at=datetime.now(UTC),
+) -> dict[str, Any] | Response:
+    """The canonical 6.1 report — JSON by default, or the PDF exhibit. Read-only (a GET).
+
+    Content negotiation: returns ``application/pdf`` when ``?format=pdf`` or an
+    ``Accept: application/pdf`` header is sent; otherwise the canonical JSON (unchanged for existing
+    consumers). Both derive from the SAME read-only build, so they cannot disagree.
+
+    NOT R10-audited BY DESIGN. This is a read (GET): it mutates no case, custody, or DB row — the
+    report module reads via the SELECT-only ``CaseReader`` and recomputes nothing. Its provenance is
+    the generation timestamp embedded IN the artifact (and, for the PDF, the deterministic content
+    integrity hash carried inside it plus the delivered-file SHA-256 stamped on the response). There
+    is no state change to audit; adding an audit row here would itself be a write and is refused, so
+    the write-route inventory is unchanged — this stays a read, never one of the four writes.
+    """
+    generated_at = datetime.now(UTC)
+    wants_pdf = (format or "").lower() == "pdf" or "application/pdf" in request.headers.get(
+        "accept", ""
+    )
+    if not wants_pdf:
+        return service.read_report(
+            session, case_id, correlation_source=source, generated_at=generated_at
+        )
+
+    artifacts = service.read_report_pdf(
+        session, case_id, correlation_source=source, generated_at=generated_at
+    )
+    pdf_bytes = artifacts.pdf_bytes
+    case_number = artifacts.report["report"]["case"]["case_number"]
+    # Filename: QAIF-{case_number}_report_{UTC}.pdf (colon-free UTC stamp, filesystem-safe).
+    stamp = generated_at.strftime("%Y-%m-%dT%H-%MZ")
+    filename = f"QAIF-{case_number}_report_{stamp}.pdf"
+    file_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            # R2: the delivered exhibit's own SHA-256 (a file cannot embed its own hash; the
+            # deterministic content-integrity hash is carried INSIDE the PDF as the self-anchor).
+            "X-QAIF-Report-SHA256": file_sha256,
+            "X-QAIF-Report-Integrity": artifacts.integrity_hash,
+            # Let the browser download flow read the custom headers.
+            "Access-Control-Expose-Headers": (
+                "Content-Disposition, X-QAIF-Report-SHA256, X-QAIF-Report-Integrity"
+            ),
+        },
     )
 
 

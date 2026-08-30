@@ -244,6 +244,24 @@ class SuggestionsResponse(_Model):
     items: list[SuggestionResponse]
 
 
+class AssistantResponse(_Model):
+    """A single READ-ONLY Shadow-Assistant answer.
+
+    ``status`` is ``"ok"`` when the model answered, or ``"unavailable"`` when the LLM is not
+    configured/reachable (a clean degrade — never a 500). The assistant reads case data and calls an
+    external model as a READ; it writes nothing to the case and is never audited. Its answers are
+    advisory, not case state (R4/R5/R6): the caller renders them as a working session, not evidence.
+    """
+
+    case_id: int
+    status: str
+    answer: str
+    provider: str | None = None
+    model: str | None = None
+    grounded: bool
+    disclaimer: str
+
+
 # -- the one write: review --------------------------------------------------
 
 
@@ -753,9 +771,9 @@ class WazuhMitre(_Model):
 
 
 class WazuhRule(_Model):
-    """The Wazuh rule that fired: its id, severity ``level``, description, groups, and — when the rule
-    carries one — its MITRE ATT&CK mapping. ``mitre`` is ``None`` when the alert had none (never
-    fabricated)."""
+    """The Wazuh rule that fired: its id, severity ``level``, description, groups, and — when the
+    rule carries one — its MITRE ATT&CK mapping. ``mitre`` is ``None`` when the alert had none
+    (never fabricated)."""
 
     id: str
     level: int | None
@@ -766,7 +784,8 @@ class WazuhRule(_Model):
 
 class WazuhAgent(_Model):
     """The Wazuh agent (monitored host) the alert came from. ``ip`` is the agent's address when the
-    alert carried one (also extracted separately as a searchable ``ip`` indicator); ``None`` otherwise."""
+    alert carried one (also extracted separately as a searchable ``ip`` indicator); else
+    ``None``."""
 
     id: str
     name: str

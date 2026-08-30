@@ -35,7 +35,9 @@ def test_dormant_when_unconfigured() -> None:
 
 def test_configured_only_with_url_user_password() -> None:
     cfg = WazuhConfig(
-        url="https://172.20.10.3:9200", user="admin", password="secret"  # pragma: allowlist secret
+        url="https://172.20.10.3:9200",
+        user="admin",
+        password="secret",  # pragma: allowlist secret
     )  # pragma: allowlist secret
     assert cfg.configured is True
 

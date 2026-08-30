@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
@@ -32,6 +33,8 @@ from core.db.models import (
 )
 from core.evidence.custody import append_custody_entry
 from core.evidence.models import ChainOfCustody, CustodyAction
+from modules.agent import AgentConfig, LLMError, build_provider
+from modules.analysis.crypto.errors import DataSourceError
 from modules.correlation.timeline import (
     CorrelationTimelineModule,
     PostgresTimelineSource,
@@ -40,7 +43,13 @@ from modules.correlation.timeline import (
 )
 from modules.lookup.detect import detect
 from modules.lookup.result import STATUS_OK
-from modules.report import CaseData, CaseReader, ReportCaseModule, default_meta
+from modules.report import (
+    CaseData,
+    CaseReader,
+    ReportArtifacts,
+    ReportCaseModule,
+    default_meta,
+)
 from modules.report.errors import CaseNotFoundError as ReportCaseNotFoundError
 
 from .correlations import CorrelationSource, CorrelationView
@@ -98,14 +107,14 @@ def read_correlations(
     return source.read(case_id)
 
 
-def read_report(
+def _build_report_artifacts(
     session: Session,
     case_id: int,
     *,
     correlation_source: CorrelationSource,
     generated_at: datetime,
-) -> dict[str, Any]:
-    """Render the canonical 6.1 report (JSON) over the case + its Layer-4 timeline/correlations.
+) -> ReportArtifacts:
+    """Build both report artifacts (JSON + derived PDF) read-only over the case + Layer-4 outputs.
 
     Read-only: the report module reads via ``CaseReader`` and recomputes no analysis; the timeline
     is reconciled read-only and the correlations come from the injected (read-only) source.
@@ -115,7 +124,7 @@ def read_report(
     events, ambiguities, summary = timeline_report_items(timeline_result)
     correlations = correlation_report_items(correlation_source.read(case_id))
     module = ReportCaseModule.from_session(session)
-    artifacts = module.generate(
+    return module.generate(
         case_id,
         default_meta(generated_at),
         timeline_events=events,
@@ -123,7 +132,171 @@ def read_report(
         timeline_summary=summary,
         correlations=correlations,
     )
-    return artifacts.report
+
+
+def read_report(
+    session: Session,
+    case_id: int,
+    *,
+    correlation_source: CorrelationSource,
+    generated_at: datetime,
+) -> dict[str, Any]:
+    """Render the canonical 6.1 report (JSON) over the case + its Layer-4 timeline/correlations."""
+    return _build_report_artifacts(
+        session, case_id, correlation_source=correlation_source, generated_at=generated_at
+    ).report
+
+
+def read_report_pdf(
+    session: Session,
+    case_id: int,
+    *,
+    correlation_source: CorrelationSource,
+    generated_at: datetime,
+) -> ReportArtifacts:
+    """Render the report as a PDF exhibit (with its JSON + integrity hash), read-only.
+
+    Returns the full :class:`ReportArtifacts` so the route can serve ``pdf_bytes`` and stamp the
+    delivered-file SHA-256 header + the ``QAIF-{case_number}_report_{UTC}.pdf`` filename.
+    """
+    return _build_report_artifacts(
+        session, case_id, correlation_source=correlation_source, generated_at=generated_at
+    )
+
+
+# -- shadow assistant (READ-ONLY case-scoped chat) --------------------------
+
+_LOGGER = logging.getLogger(__name__)
+
+_ASSISTANT_SYSTEM = (
+    "You are the QAIF Shadow Assistant: a READ-ONLY, advisory analyst for ONE forensic case. You "
+    "help the investigator reason about the case. You decide nothing, you approve nothing, and you "
+    "write nothing to the case — you are outside custody and the audit trail. "
+    "R4 DISCIPLINE (mandatory): keep grounded fact separate from inference. When the case data "
+    "below supports a statement, say 'the case shows ...' and cite the evidence id(s). When you go "
+    "beyond the data, say 'I'm inferring ...' or 'hypothesis: ...' and NEVER present an inference "
+    "as a confirmed fact. CONFIRMED findings are grounded; PROBABILISTIC findings are leads, not "
+    "fact. If the case data does not answer the question, say so plainly rather than inventing. "
+    "Be concise."
+)
+
+_ASSISTANT_DISCLAIMER = (
+    "Advisory only — a read-only working session. Not case evidence, not recorded to the case, "
+    "never audited. Grounded claims cite the case; anything else is the assistant's inference."
+)
+
+
+@dataclass(frozen=True)
+class AssistantAnswer:
+    """One assistant turn: the answer plus which model produced it (or an honest unavailable)."""
+
+    status: str
+    answer: str
+    provider: str | None
+    model: str | None
+    grounded: bool
+    disclaimer: str = _ASSISTANT_DISCLAIMER
+
+
+def _assistant_context(data: CaseData) -> str:
+    """A compact STRUCTURAL summary of the case for grounding (no raw evidence bytes egress; R9)."""
+    c = data.case
+    lines = [
+        f"CASE {c.case_number}: {c.title}",
+        f"Classification: {c.classification}   Status: {c.status}",
+        f"Opened: {c.opened_at.astimezone(UTC).isoformat()} by {c.opened_by}",
+        f"Evidence items: {len(data.evidence)}",
+    ]
+    if data.confirmed_findings:
+        lines.append("CONFIRMED findings (grounded case facts):")
+        lines += [
+            f"  - [{f.severity}] {f.title}  cites evidence {list(f.cited_evidence_ids)}"
+            for f in data.confirmed_findings
+        ]
+    if data.probabilistic_findings:
+        lines.append("PROBABILISTIC findings (leads, NOT confirmed):")
+        lines += [
+            f"  - [{f.severity}] {f.title}  confidence={f.confidence}"
+            for f in data.probabilistic_findings
+        ]
+    if data.entities:
+        lines.append("Entities:")
+        lines += [f"  - {e.entity_type} '{e.value}' ({e.tier})" for e in list(data.entities)[:60]]
+    if data.timeline_summary:
+        lines.append(f"Timeline: {data.timeline_summary}")
+    return "\n".join(lines)
+
+
+def _parse_history(history: str | None) -> list[tuple[str, str]]:
+    """Parse the client's ephemeral chat history (JSON string) defensively; cap to recent turns."""
+    if not history:
+        return []
+    try:
+        raw = json.loads(history)
+    except (ValueError, TypeError):
+        return []
+    turns: list[tuple[str, str]] = []
+    if isinstance(raw, list):
+        for item in raw[-8:]:
+            if isinstance(item, dict):
+                content = str(item.get("content", "")).strip()
+                if content:
+                    turns.append((str(item.get("role", "user")), content))
+    return turns
+
+
+def answer_assistant(
+    session: Session,
+    case_id: int,
+    *,
+    question: str,
+    history: str | None,
+) -> AssistantAnswer:
+    """Answer ONE case question, READ-ONLY: read the case, call the wired LLM, return its answer.
+
+    Reads case data via the SELECT-only ``CaseReader`` (unknown case → 404 upstream) and calls the
+    configured model as an EXTERNAL READ. It writes nothing and is never audited. OPSEC (R9): the
+    grounding is a STRUCTURAL summary (no raw evidence), and ``AGENT_LOCAL_ONLY`` forces the
+    on-machine provider (``build_provider`` refuses cloud when local-only). A model that is not
+    configured/reachable degrades to a clean ``unavailable`` — never a 500, never a fabricated fact.
+    """
+    data = read_case_data(session, case_id)
+    if not question.strip():
+        return AssistantAnswer(
+            "ok",
+            "Ask a question about this case and I'll help you reason about it.",
+            None,
+            None,
+            True,
+        )
+    # json_mode off: a chat wants prose, not a structured suggestion object.
+    config = replace(AgentConfig.from_env(), json_mode=False)
+    try:
+        provider = build_provider(config)
+        convo = "\n".join(f"{role.upper()}: {content}" for role, content in _parse_history(history))
+        user = (
+            f"CASE DATA (read-only grounding):\n{_assistant_context(data)}\n\n"
+            + (f"CONVERSATION SO FAR:\n{convo}\n\n" if convo else "")
+            + f"INVESTIGATOR QUESTION: {question.strip()}"
+        )
+        answer = provider.generate(_ASSISTANT_SYSTEM, user).strip()
+        return AssistantAnswer(
+            "ok",
+            answer or "(the model returned an empty answer)",
+            provider.provider_name,
+            provider.model_name,
+            True,
+        )
+    except (LLMError, DataSourceError) as exc:
+        _LOGGER.info("shadow assistant unavailable for case %s: %s", case_id, exc)
+        return AssistantAnswer(
+            "unavailable",
+            "The shadow assistant is not available right now: the language model is not "
+            "configured or could not be reached. Your case reads are unaffected.",
+            config.provider,
+            None,
+            True,
+        )
 
 
 # -- case search (cross-case, SELECT-only) ----------------------------------

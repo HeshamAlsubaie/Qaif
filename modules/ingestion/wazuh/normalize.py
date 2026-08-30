@@ -118,9 +118,9 @@ def normalize_alert(hit: dict[str, Any]) -> dict[str, Any]:
     groups = [str(g) for g in raw_groups] if isinstance(raw_groups, list) else []
     index = hit.get("_index")
 
-    # MITRE ATT&CK and the agent's IP are FORENSIC CONTEXT carried verbatim from the raw alert — added
-    # only when actually present, so an alert without them keeps the minimal shape (no empty rows, no
-    # fabricated mapping). The agent IP is ALSO extracted as an `ip` indicator (a searchable pivot);
+    # MITRE ATT&CK and the agent's IP are FORENSIC CONTEXT carried verbatim from the raw alert —
+    # added only when actually present, so an alert without them keeps the minimal shape (no empty
+    # rows, no fabricated mapping). The agent IP is ALSO extracted as an `ip` indicator (a pivot);
     # here it is the agent's identity field for the detail view.
     rule_out: dict[str, Any] = {
         "id": str(rule.get("id", "")),
@@ -349,9 +349,10 @@ def _data_without_hash_fields(data: object) -> object:
 def _mitre(rule: dict[str, Any]) -> dict[str, list[str]] | None:
     """The rule's MITRE ATT&CK mapping (``id`` / ``tactic`` / ``technique``) as string lists.
 
-    Wazuh emits these as arrays (occasionally a bare string); each is coerced to a clean ``list[str]``
-    and only non-empty ones are kept. Returns ``None`` when the rule carries no MITRE block or none of
-    the sub-fields have values — the mapping is surfaced ONLY when genuinely present, never invented.
+    Wazuh emits these as arrays (occasionally a bare string); each is coerced to a clean
+    ``list[str]`` and only non-empty ones are kept. Returns ``None`` when the rule carries no MITRE
+    block or none of the sub-fields have values — surfaced ONLY when genuinely present, never
+    invented.
     """
     raw = rule.get("mitre")
     if not isinstance(raw, dict):
@@ -365,7 +366,7 @@ def _mitre(rule: dict[str, Any]) -> dict[str, list[str]] | None:
 
 
 def _as_str_list(value: object) -> list[str]:
-    """Coerce a MITRE sub-field to a list of non-empty strings (accepts a list or a single string)."""
+    """Coerce a MITRE sub-field to a list of non-empty strings (accepts a list or single string)."""
     if isinstance(value, str):
         return [value.strip()] if value.strip() else []
     if isinstance(value, list):

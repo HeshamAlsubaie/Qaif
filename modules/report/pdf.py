@@ -32,43 +32,89 @@ def document_lines(report: dict[str, Any]) -> list[tuple[str, str]]:
     """Derive the ordered ``(style, text)`` lines of the PDF from the report dict ONLY.
 
     Every line is composed from values already present in *report*; nothing is fetched elsewhere, so
-    the PDF cannot introduce a fact the JSON does not contain.
+    the PDF cannot introduce a fact the JSON does not contain. The document opens with a COVER page
+    (its own page, via a ``pagebreak``), then the sections in court order. Two isolation rules are
+    honoured in the RENDERING, not just the JSON: the AI-suggestions section is EXCLUDED from the
+    official exhibit (pre-review, R6 — never in the report), and the analyst working board is not a
+    report artefact at all (scratch, outside custody). Both exclusions are stated on the cover, so
+    the omission is explicit, never silent.
     """
     body = report["report"]
     integrity = report["integrity"]
     case = body["case"]
     gen = body["generation"]
+    stats = body["statistics"]
     lines: list[tuple[str, str]] = []
     add = lines.append
 
-    add(("title", "QAIF FORENSIC CASE REPORT"))
-    add(("subheading", f"Case #{case['case_number']} - {case['title']}"))
-    add(
-        (
-            "body",
-            f"Case ID: {case['case_id']}    Status: {case['status']}    "
-            f"Classification: {case['classification']}",
-        )
-    )
+    # -- COVER (own page) ---------------------------------------------------
+    # Dependency-free/deterministic module: the cover mark is a vector-free QAIF text wordmark (the
+    # raster logo asset lives in the web console top bar); embedding a raster would add a decode
+    # dependency and threaten byte-for-byte determinism, which this exhibit relies on.
+    add(("title", "Q A I F"))
+    add(("subheading", "FORENSIC INTELLIGENCE PLATFORM"))
+    add(("spacer", ""))
+    add(("title", "OFFICIAL CASE REPORT"))
+    add(("spacer", ""))
+    add(("heading", f"Case {case['case_number']}"))
+    add(("subheading", case["title"]))
+    add(("body", f"Classification: {case['classification']}"))
+    add(("body", f"Status: {case['status']}    Case ID: {case['case_id']}"))
     add(("body", f"Opened: {case['opened_at']} by {case['opened_by']}"))
     add(
         (
             "body",
-            f"Generated: {gen['generated_at']} ({gen['generated_at_original_tz']})    "
-            f"QAIF {gen['qaif_version']} @ {gen['qaif_commit']}",
+            f"Report generated (UTC): {gen['generated_at']} ({gen['generated_at_original_tz']})",
         )
     )
-    add(("body", f"Report integrity ({integrity['algorithm']}): {integrity['hash']}"))
     add(
         (
             "body",
-            "The JSON is the authoritative record of record; this PDF is derived from it and "
-            "cannot disagree with it.",
+            f"QAIF {gen['qaif_version']} @ {gen['qaif_commit']}    "
+            f"{gen['module_id']} v{gen['module_version']}",
+        )
+    )
+    add(("body", f"Report content integrity ({integrity['algorithm']}): {integrity['hash']}"))
+    add(
+        (
+            "body",
+            "OFFICIAL CASE EXHIBIT. The JSON is the authoritative record of record; this PDF is "
+            "derived from it and cannot disagree with it. EXCLUDED from this report: AI "
+            "suggestions (pre-review, R6 - never evidence) and the analyst working board (scratch, "
+            "outside custody). Neither is a report artefact.",
+        )
+    )
+    add(("pagebreak", ""))
+
+    # -- 1. CASE SUMMARY ----------------------------------------------------
+    add(("heading", "1. CASE SUMMARY"))
+    add(("body", f"  Evidence items: {stats['evidence_count']}"))
+    add(
+        (
+            "body",
+            f"  Confirmed findings: {stats['confirmed_findings']}    "
+            f"Probabilistic findings: {stats['probabilistic_findings']}  (R4: separated)",
+        )
+    )
+    add(("body", f"  Entities: {stats['entities']}    Relationships: {stats['relationships']}"))
+    add(
+        (
+            "body",
+            f"  Timeline events: {stats['timeline_events']}    "
+            f"Timing ambiguities: {stats['timeline_ambiguities']}",
+        )
+    )
+    add(("body", f"  Correlations (machine-inferred, probabilistic): {stats['correlations']}"))
+    add(
+        (
+            "body",
+            f"  Report errors: {stats['report_errors']}    "
+            f"Unsupported items: {stats['unsupported']}",
         )
     )
     add(("spacer", ""))
 
-    add(("heading", "1. EVIDENCE MANIFEST"))
+    add(("heading", "2. EVIDENCE MANIFEST & CHAIN OF CUSTODY"))
     for item in body["evidence_manifest"]:
         add(
             (
@@ -101,7 +147,7 @@ def document_lines(report: dict[str, Any]) -> list[tuple[str, str]]:
             )
     add(("spacer", ""))
 
-    add(("heading", "2. CONFIRMED FINDINGS"))
+    add(("heading", "3. CONFIRMED FINDINGS  (R4: confirmed, evidence-cited)"))
     confirmed = body["findings"]["confirmed"]
     if not confirmed:
         add(("body", "  (none)"))
@@ -117,7 +163,7 @@ def document_lines(report: dict[str, Any]) -> list[tuple[str, str]]:
         )
     add(("spacer", ""))
 
-    add(("heading", "3. PROBABILISTIC FINDINGS"))
+    add(("heading", "4. PROBABILISTIC FINDINGS  (R4: NOT confirmed evidence)"))
     add(("body", body["findings"]["probabilistic_notice"]))
     prob = body["findings"]["probabilistic"]
     if not prob:
@@ -137,15 +183,62 @@ def document_lines(report: dict[str, Any]) -> list[tuple[str, str]]:
     add(("spacer", ""))
 
     _entities_and_relationships(add, body)
-    _timeline(add, body)
     _correlations(add, body)
-    _ai_suggestions(add, body)
+    _timeline(add, body)
+    _crypto_absent(add)
+    _cves_absent(add)
     _accountability(add, body)
+    # AI suggestions (section _ai_suggestions) are DELIBERATELY not rendered here: pre-review (R6),
+    # never in the official report. They remain in the JSON record with their honest quarantine
+    # labels; the cover states the exclusion so it is explicit, not silent.
+    _integrity_anchor(add, integrity)
     return lines
 
 
+def _crypto_absent(add: Any) -> None:  # noqa: ANN401
+    add(("heading", "9. CRYPTOCURRENCY TRACE (probabilistic, if present)"))
+    add(
+        (
+            "body",
+            "  ABSENT / not captured in this report build. Cryptocurrency tracing is not wired "
+            "into the report generator; when present it is rendered here as PROBABILISTIC, never "
+            "confirmed. It is neither silently omitted nor fabricated.",
+        )
+    )
+    add(("spacer", ""))
+
+
+def _cves_absent(add: Any) -> None:  # noqa: ANN401
+    add(("heading", "10. CVEs / VULNERABILITY CONTEXT (if present)"))
+    add(
+        (
+            "body",
+            "  ABSENT / not captured in this report build. CVE context is not wired into the "
+            "report generator; when present it is rendered here. Neither silently omitted nor "
+            "fabricated.",
+        )
+    )
+    add(("spacer", ""))
+
+
+def _integrity_anchor(add: Any, integrity: dict[str, Any]) -> None:  # noqa: ANN401
+    add(("spacer", ""))
+    add(("heading", "REPORT INTEGRITY (self-verifying exhibit)"))
+    add(("body", f"  Report content {integrity['algorithm']}: {integrity['hash']}"))
+    add(
+        (
+            "body",
+            "  This content hash is DETERMINISTIC (R2): regenerating the report from the same case "
+            "reproduces the identical document and hash. The SHA-256 of THIS delivered PDF file is "
+            "recorded in the HTTP response header X-QAIF-Report-SHA256 at download; a file cannot "
+            "embed its own hash, so the deterministic content hash above is the self-verifying "
+            "anchor carried inside the exhibit.",
+        )
+    )
+
+
 def _entities_and_relationships(add: Any, body: dict[str, Any]) -> None:  # noqa: ANN401
-    add(("heading", "4. ENTITIES"))
+    add(("heading", "5. ENTITIES  (tier printed per row; confirmed vs probabilistic)"))
     for entity in body["entities"]:
         flag = "" if entity["supported"] else "  [UNSUPPORTED - orphan, no evidence]"
         add(
@@ -155,7 +248,7 @@ def _entities_and_relationships(add: Any, body: dict[str, Any]) -> None:  # noqa
                 f"({entity['tier']})  cites {_fmt_ids(entity['cited_evidence_ids'])}{flag}",
             )
         )
-    add(("heading", "5. RELATIONSHIPS"))
+    add(("heading", "6. RELATIONSHIPS  (tier printed per row; confirmed vs probabilistic)"))
     for rel in body["relationships"]:
         flag = "" if rel["supported"] else "  [UNSUPPORTED]"
         add(
@@ -171,21 +264,29 @@ def _entities_and_relationships(add: Any, body: dict[str, Any]) -> None:  # noqa
 
 def _timeline(add: Any, body: dict[str, Any]) -> None:  # noqa: ANN401
     timeline = body["timeline"]
-    add(("heading", "6. TIMELINE (reconciled, ambiguities shown)"))
+    add(("heading", "8. TIMELINE (reconciled UTC; co-occurring order NOT asserted; R8)"))
     if timeline["summary"]:
         add(("body", f"  {timeline['summary']}"))
+    add(
+        (
+            "body",
+            "  Axis is reconciled UTC; each event also carries its original timezone (R8). "
+            "Co-occurring / indeterminate-order events are listed below as ambiguities: their "
+            "relative order is NOT asserted.",
+        )
+    )
     for event in timeline["events"]:
         assumed = "  [ASSUMED TZ]" if event["tz_assumed"] else ""
         add(
             (
                 "body",
-                f"  {event['utc']} ({event['precision']}) {event['event_kind']} "
-                f"[{event['source_module']}] cites "
+                f"  {event['utc']} (orig tz {event['original_tz']}; {event['precision']}) "
+                f"{event['event_kind']} [{event['source_module']}] cites "
                 f"{_fmt_ids(event['cited_evidence_ids'])}{assumed}",
             )
         )
     if timeline["ambiguities"]:
-        add(("subheading", "  Timing ambiguities (NOT hidden):"))
+        add(("subheading", "  Timing ambiguities (NOT hidden; order NOT asserted):"))
         for amb in timeline["ambiguities"]:
             add(("body", f"    [{amb['kind'].upper()}] {amb['summary']}"))
     add(("spacer", ""))
@@ -207,28 +308,9 @@ def _correlations(add: Any, body: dict[str, Any]) -> None:  # noqa: ANN401
     add(("spacer", ""))
 
 
-def _ai_suggestions(add: Any, body: dict[str, Any]) -> None:  # noqa: ANN401
-    ai = body["ai_suggestions"]
-    add(("heading", "8. AI SUGGESTIONS - AI-GENERATED, UNVERIFIED, NOT EVIDENCE"))
-    add(("body", ai["notice"]))
-    for suggestion in ai["items"]:
-        promoted = " [HUMAN-APPROVED / PROMOTED]" if suggestion["promoted"] else " [UNVERIFIED]"
-        add(
-            (
-                "subheading",
-                f"  Suggestion #{suggestion['suggestion_id']} "
-                f"({suggestion['provider']}/{suggestion['model_name']}) "
-                f"status={suggestion['status']}{promoted}",
-            )
-        )
-        add(("body", f"    {suggestion['output_text']}"))
-        add(("body", f"    Reasoning: {suggestion['reasoning']}"))
-    add(("spacer", ""))
-
-
 def _accountability(add: Any, body: dict[str, Any]) -> None:  # noqa: ANN401
     audit = body["audit_summary"]
-    add(("heading", "9. AUDIT SUMMARY (case handling accountability)"))
+    add(("heading", "11. AUDIT SUMMARY (case handling accountability)"))
     add(("body", f"  {audit['count']} recorded action(s):"))
     for action in audit["actions"]:
         add(
@@ -278,6 +360,9 @@ def _placed_lines(report: dict[str, Any]) -> list[tuple[str, int, str]]:
     """Expand the document into wrapped draw units: ``(font, size, text)`` or advance-only."""
     placed: list[tuple[str, int, str]] = []
     for style, text in document_lines(report):
+        if style == "pagebreak":
+            placed.append(("PB", 0, ""))  # force a new page (the cover stands alone)
+            continue
         font, size, _lead = _STYLES[style]
         if font is None:
             placed.append(("", 0, ""))  # spacer
@@ -293,6 +378,12 @@ def render_pdf(report: dict[str, Any]) -> bytes:
     pages: list[list[tuple[int, int, str, int, str]]] = [[]]
     y = _TOP
     for font, size, text in _placed_lines(report):
+        if font == "PB":
+            # Explicit page break: the cover is its own page; start a fresh one for the body.
+            if pages[-1]:
+                pages.append([])
+            y = _TOP
+            continue
         lead = size + 3 if font else 8
         if font and y < _BOTTOM:
             pages.append([])

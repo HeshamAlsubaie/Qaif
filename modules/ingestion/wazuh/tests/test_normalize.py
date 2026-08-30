@@ -90,7 +90,7 @@ def test_malformed_hit_degrades_without_raising() -> None:
 
 # Real values from a live EID-1 (Sysmon process-create) alert.
 _MD5 = "bfc13856291e4b804d33bbaefc8cb3b5"  # pragma: allowlist secret
-_SHA256 = "56cb815f0fda92c4658296692e4f70dee557137528482fe7a834296bfdb710c0"  # pragma: allowlist secret
+_SHA256 = "56cb815f0fda92c4658296692e4f70dee557137528482fe7a834296bfdb710c0"  # noqa: E501  # pragma: allowlist secret
 _IMPHASH = "615449a6a25801f47ae0d7578eb950b4"  # pragma: allowlist secret
 
 
